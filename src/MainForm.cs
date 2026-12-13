@@ -1,0 +1,238 @@
+using System;
+using System.Drawing;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+namespace BPModManager
+{
+    public class MainForm : Form
+    {
+        private static readonly string SettingsPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Blank Project Mod Manager", "launcher-folder.txt");
+
+        private readonly TextBox folderBox = new TextBox { Dock = DockStyle.Fill, ReadOnly = true };
+        private readonly Button browseButton = new Button { Text = "Browse...", AutoSize = true };
+        private readonly Label gameLabel = new Label { AutoSize = true };
+        private readonly Label modLabel = new Label { AutoSize = true };
+        private readonly Label latestLabel = new Label { AutoSize = true };
+        private readonly TextBox notesBox = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill };
+        private readonly Button installButton = new Button { Text = "Install Latest Mod", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
+        private readonly Button fileButton = new Button { Text = "Install From File...", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
+        private readonly Button restoreButton = new Button { Text = "Restore Original Game", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
+        private readonly ProgressBar progressBar = new ProgressBar { Dock = DockStyle.Fill, Maximum = 1000 };
+        private readonly Label statusLabel = new Label { AutoSize = true, Text = " " };
+
+        private GameInstall game;
+        private ModRelease latest;
+        private bool busy;
+
+        public MainForm()
+        {
+            Text = "Blank Project Mod Manager";
+            Font = new Font("Segoe UI", 9.5f);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            StartPosition = FormStartPosition.CenterScreen;
+            MinimumSize = new Size(620, 460);
+            Size = new Size(680, 520);
+
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(12), ColumnCount = 1 };
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            var folderRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, AutoSize = true };
+            folderRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            folderRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            folderRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            folderRow.Controls.Add(new Label { Text = "Launcher folder:", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
+            folderRow.Controls.Add(folderBox, 1, 0);
+            folderRow.Controls.Add(browseButton, 2, 0);
+            layout.Controls.Add(folderRow);
+
+            var info = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, Dock = DockStyle.Fill, Padding = new Padding(0, 8, 0, 4) };
+            info.Controls.Add(gameLabel);
+            info.Controls.Add(modLabel);
+            info.Controls.Add(latestLabel);
+            layout.Controls.Add(info);
+
+            var notesGroup = new GroupBox { Text = "Mod notes", Dock = DockStyle.Fill };
+            notesGroup.Controls.Add(notesBox);
+            layout.Controls.Add(notesGroup);
+
+            var buttons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, Padding = new Padding(0, 8, 0, 4) };
+            buttons.Controls.AddRange(new Control[] { installButton, fileButton, restoreButton });
+            layout.Controls.Add(buttons);
+
+            var progressRow = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 1 };
+            progressRow.Controls.Add(progressBar);
+            progressRow.Controls.Add(statusLabel);
+            layout.Controls.Add(progressRow);
+            Controls.Add(layout);
+
+            browseButton.Click += (s, e) => Browse();
+            installButton.Click += async (s, e) => await InstallLatest();
+            fileButton.Click += async (s, e) => await InstallFromFile();
+            restoreButton.Click += async (s, e) => await RestoreOriginal();
+            Shown += async (s, e) => { SetFolder(LoadFolder()); await CheckLatest(); };
+        }
+
+        private static string LoadFolder()
+        {
+            try { if (File.Exists(SettingsPath)) return File.ReadAllText(SettingsPath).Trim(); } catch { }
+            return GameInstall.DefaultLauncherFolder;
+        }
+
+        private void SetFolder(string folder)
+        {
+            folderBox.Text = folder;
+            game = new GameInstall(folder);
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath));
+                File.WriteAllText(SettingsPath, folder);
+            }
+            catch { }
+            RefreshState();
+        }
+
+        private void Browse()
+        {
+            using (var dialog = new FolderBrowserDialog { Description = "Choose the Blank Project Launcher folder (the one with Blank Project Launcher.exe and the Game folder).", SelectedPath = folderBox.Text })
+            {
+                if (dialog.ShowDialog(this) == DialogResult.OK) SetFolder(dialog.SelectedPath);
+            }
+        }
+
+        private void RefreshState()
+        {
+            bool valid = game.LooksValid(out string why);
+            if (!valid)
+            {
+                gameLabel.Text = "Game: not found. " + why;
+                modLabel.Text = "Choose the Blank Project Launcher folder with Browse.";
+            }
+            else
+            {
+                string version = "?";
+                try { version = GameInstall.ReadVersionFile(game.VersionFilePath).Version; } catch { }
+                if (game.ModInstalled)
+                {
+                    InstallState state = null;
+                    try { state = game.ReadState(); } catch { }
+                    gameLabel.Text = "Game: version " + (state?.BaseVersion ?? "?") + " (the launcher sees " + version + " while the mod is installed)";
+                    modLabel.Text = "Installed mod: " + (state == null ? "unknown" : $"{state.ModName} {state.ModVersion}, installed {state.InstalledAt}");
+                }
+                else
+                {
+                    gameLabel.Text = "Game: version " + version;
+                    modLabel.Text = "Installed mod: none (original game)";
+                }
+            }
+            latestLabel.Text = latest == null ? "Latest mod: (not loaded)" : $"Latest mod: {latest.Title} ({latest.Size / 1048576.0:0} MB download)";
+            notesBox.Text = latest?.Notes?.Replace("\n", Environment.NewLine) ?? "";
+            UpdateButtons(valid);
+        }
+
+        private void UpdateButtons(bool valid)
+        {
+            installButton.Enabled = !busy && valid && latest != null && !game.ModInstalled;
+            fileButton.Enabled = !busy && valid && !game.ModInstalled;
+            restoreButton.Enabled = !busy && valid && game.ModInstalled;
+            browseButton.Enabled = !busy;
+        }
+
+        private async Task CheckLatest()
+        {
+            Status("Checking for mods...", 0);
+            try
+            {
+                latest = await ModSource.Latest(CancellationToken.None);
+                Status(latest == null ? "No published mod found." : " ", 0);
+            }
+            catch (Exception ex)
+            {
+                Status("Couldn't check for mods: " + ex.Message, 0);
+            }
+            RefreshState();
+        }
+
+        private async Task InstallLatest()
+        {
+            if (latest == null) return;
+            await Run(async () =>
+            {
+                string path = await ModSource.Download(latest, p => Status("Downloading " + latest.AssetName + "...", p), CancellationToken.None);
+                await Task.Run(() => ModInstaller.Install(game, path, Status));
+                return "The mod is installed. Start the game from the launcher as usual.\n\nWhen a game update comes out, the game will tell you; come back here and click \"Restore Original Game\" before updating.";
+            });
+        }
+
+        private async Task InstallFromFile()
+        {
+            string path;
+            using (var dialog = new OpenFileDialog { Filter = "Blank Project mod (*.bpmod)|*.bpmod|All files|*.*", Title = "Choose a mod package" })
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                path = dialog.FileName;
+            }
+            await Run(async () =>
+            {
+                await Task.Run(() => ModInstaller.Install(game, path, Status));
+                return "The mod is installed. Start the game from the launcher as usual.";
+            });
+        }
+
+        private async Task RestoreOriginal()
+        {
+            if (MessageBox.Show(this, "Put the original game files back and remove the mod?", Text, MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+            await Run(() => Task.Run(() => ModInstaller.Restore(game, Status)));
+        }
+
+        private async Task Run(Func<Task<string>> work)
+        {
+            busy = true;
+            UpdateButtons(true);
+            try
+            {
+                string done = await work();
+                MessageBox.Show(this, done, Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                MessageBox.Show(this, "Windows didn't allow changing a game file:\n" + ex.Message + "\n\nTry running the mod manager as administrator.", Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, ex is ModException ? ex.Message : ex.ToString(), Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                busy = false;
+                Status(" ", 0);
+                RefreshState();
+            }
+        }
+
+        private void Status(string text, double fraction)
+        {
+            if (InvokeRequired) { BeginInvoke(new Action(() => Status(text, fraction))); return; }
+            statusLabel.Text = text;
+            progressBar.Value = (int)(Math.Max(0, Math.Min(1, fraction)) * progressBar.Maximum);
+        }
+    }
+
+    internal static class Program
+    {
+        [STAThread]
+        private static void Main()
+        {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Application.Run(new MainForm());
+        }
+    }
+}

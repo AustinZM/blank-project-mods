@@ -1,0 +1,282 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Web.Script.Serialization;
+
+namespace BPModManager
+{
+    // mod.json, at the root of a mod package. Files are stored under "files/" with the same relative
+    // paths they have in the game folder.
+    public class ModManifest
+    {
+        public string Name;
+        public string ModVersion;
+        public string BaseVersion;     // the live game version the mod was made against (game.version)
+        public string Notes;
+        public List<ModFile> Files = new List<ModFile>();
+    }
+
+    public class ModFile
+    {
+        public string Path;            // relative to the game folder, forward slashes
+        public long Size;
+        public string Sha256;
+        public bool Added;             // true: not in the live game (removed again on restore)
+    }
+
+    // Written next to the game folder while a mod is installed: what to undo.
+    public class InstallState
+    {
+        public string ModName;
+        public string ModVersion;
+        public string BaseVersion;
+        public string InstalledAt;
+        public List<string> Replaced = new List<string>();   // backed up in the backup folder
+        public List<string> Added = new List<string>();      // deleted on restore
+    }
+
+    // The launcher's Patching/game.version: the game version and every file's size and checksum.
+    public class GameVersionFile
+    {
+        public string Version;
+        public Dictionary<string, string> Checksums = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    }
+
+    public class GameInstall
+    {
+        // The launcher only offers a game patch when the server's version is higher than this
+        // (Version.RequirePatch compares each part), so with the mod installed it never patches over it.
+        public const string PinnedVersion = "999.999.999";
+        public const string GameExe = "BlankProject.exe";
+
+        public readonly string LauncherFolder;   // ...\Blank Project Launcher
+        public string GameFolder => Path.Combine(LauncherFolder, "Game");
+        public string VersionFilePath => Path.Combine(LauncherFolder, "Blank Project Launcher_Data", "Patching", "game.version");
+        public string BackupFolder => Path.Combine(LauncherFolder, "Mod Backup");
+        public string StatePath => Path.Combine(BackupFolder, "install-state.json");
+        public string BackupVersionFilePath => Path.Combine(BackupFolder, "game.version");
+
+        public GameInstall(string launcherFolder) { LauncherFolder = launcherFolder; }
+
+        public static readonly string DefaultLauncherFolder = @"C:\Games\Blank Project Launcher";
+
+        public bool LooksValid(out string why)
+        {
+            if (!File.Exists(Path.Combine(GameFolder, GameExe))) { why = "No Game\\" + GameExe + " in this folder."; return false; }
+            if (!File.Exists(VersionFilePath)) { why = "No launcher version file (Blank Project Launcher_Data\\Patching\\game.version)."; return false; }
+            why = null;
+            return true;
+        }
+
+        public bool ModInstalled => File.Exists(StatePath);
+
+        public InstallState ReadState() => Json.Read<InstallState>(StatePath);
+
+        public static GameVersionFile ReadVersionFile(string path)
+        {
+            var raw = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.DeserializeObject(File.ReadAllText(path)) as Dictionary<string, object>;
+            var result = new GameVersionFile { Version = raw != null && raw.TryGetValue("Version", out object v) ? v as string : null };
+            if (raw != null && raw.TryGetValue("Files", out object files) && files is System.Collections.IEnumerable list)
+            {
+                foreach (var entry in list.OfType<Dictionary<string, object>>())
+                {
+                    if (entry.TryGetValue("Path", out object p) && entry.TryGetValue("Checksum", out object c) && p is string ps && c is string cs)
+                        result.Checksums[Norm(ps)] = cs.ToLowerInvariant();
+                }
+            }
+            return result;
+        }
+
+        public static bool GameRunning() => Process.GetProcessesByName(Path.GetFileNameWithoutExtension(GameExe)).Length > 0;
+
+        public static string Norm(string relative) => relative.Replace('\\', '/').TrimStart('/');
+
+        public string Full(string relative) => Path.Combine(GameFolder, relative.Replace('/', Path.DirectorySeparatorChar));
+
+        public static string Sha256(string path)
+        {
+            using (var sha = SHA256.Create())
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20))
+                return string.Concat(sha.ComputeHash(stream).Select(b => b.ToString("x2")));
+        }
+
+        // Only the version value changes; the rest of the file stays byte for byte.
+        public static void SetVersion(string path, string version)
+        {
+            string text = File.ReadAllText(path);
+            var re = new Regex("(\"Version\"\\s*:\\s*\")([^\"]*)(\")");
+            if (!re.IsMatch(text)) throw new InvalidDataException("game.version has no Version field.");
+            File.WriteAllText(path, re.Replace(text, m => m.Groups[1].Value + version + m.Groups[3].Value, 1), new UTF8Encoding(false));
+        }
+    }
+
+    public static class Json
+    {
+        private static JavaScriptSerializer Serializer => new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+        public static T Read<T>(string path) => Serializer.Deserialize<T>(File.ReadAllText(path));
+        public static T Parse<T>(string text) => Serializer.Deserialize<T>(text);
+        public static void Write(string path, object value) => File.WriteAllText(path, Serializer.Serialize(value), new UTF8Encoding(false));
+    }
+
+    public class ModException : Exception { public ModException(string message) : base(message) { } }
+
+    public static class ModInstaller
+    {
+        public static ModManifest ReadManifest(ZipArchive zip)
+        {
+            var entry = zip.GetEntry("mod.json") ?? throw new ModException("This file isn't a Blank Project mod package (no mod.json).");
+            using (var reader = new StreamReader(entry.Open(), Encoding.UTF8))
+                return Json.Parse<ModManifest>(reader.ReadToEnd());
+        }
+
+        // Back up what the mod replaces, copy the mod in, pin the launcher's game version. Any failure
+        // puts everything back as it was.
+        public static void Install(GameInstall game, string packagePath, Action<string, double> progress)
+        {
+            if (game.ModInstalled) throw new ModException("A mod is already installed. Restore the original game first.");
+            if (GameInstall.GameRunning()) throw new ModException("Close Blank Project first.");
+
+            using (var zip = ZipFile.OpenRead(packagePath))
+            {
+                ModManifest manifest = ReadManifest(zip);
+                GameVersionFile live = GameInstall.ReadVersionFile(game.VersionFilePath);
+                if (live.Version == GameInstall.PinnedVersion)
+                    throw new ModException("The launcher's game version is pinned but no mod record was found. Use the launcher's repair option first.");
+                if (live.Version != manifest.BaseVersion)
+                    throw new ModException($"This mod is for game version {manifest.BaseVersion}, but this game is {live.Version}. Update the game with the launcher, then get the mod made for that version.");
+
+                // Every file the mod replaces must be the official one, or the backup would keep a
+                // broken or already modded file.
+                progress("Checking game files...", 0);
+                var replaced = manifest.Files.Where(f => !f.Added).ToList();
+                for (int i = 0; i < replaced.Count; i++)
+                {
+                    string path = game.Full(replaced[i].Path);
+                    if (!File.Exists(path)) throw new ModException("Missing game file: " + replaced[i].Path + ". Use the launcher's repair option, then try again.");
+                    if (live.Checksums.TryGetValue(GameInstall.Norm(replaced[i].Path), out string expected) && GameInstall.Sha256(path) != expected)
+                        throw new ModException("This game file doesn't match the official one: " + replaced[i].Path + ". Use the launcher's repair option, then try again.");
+                    progress("Checking game files...", 0.2 * (i + 1) / Math.Max(1, replaced.Count));
+                }
+
+                var state = new InstallState
+                {
+                    ModName = manifest.Name, ModVersion = manifest.ModVersion, BaseVersion = manifest.BaseVersion,
+                    InstalledAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm"),
+                };
+                if (Directory.Exists(game.BackupFolder)) Directory.Delete(game.BackupFolder, true);
+                Directory.CreateDirectory(game.BackupFolder);
+                File.Copy(game.VersionFilePath, game.BackupVersionFilePath);
+
+                try
+                {
+                    long total = Math.Max(1, manifest.Files.Sum(f => f.Size));
+                    long done = 0;
+                    foreach (ModFile file in manifest.Files)
+                    {
+                        string target = game.Full(file.Path);
+                        bool exists = File.Exists(target);
+                        if (exists)
+                        {
+                            string backup = Path.Combine(game.BackupFolder, "files", file.Path.Replace('/', Path.DirectorySeparatorChar));
+                            Directory.CreateDirectory(Path.GetDirectoryName(backup));
+                            File.Copy(target, backup, true);
+                            state.Replaced.Add(file.Path);
+                        }
+                        else
+                        {
+                            state.Added.Add(file.Path);
+                        }
+                        // Recorded before the copy so a failure part-way still undoes this file.
+                        Json.Write(game.StatePath, state);
+
+                        var entry = zip.GetEntry("files/" + file.Path) ?? throw new ModException("The mod package is missing " + file.Path + ".");
+                        Directory.CreateDirectory(Path.GetDirectoryName(target));
+                        entry.ExtractToFile(target, true);
+                        done += file.Size;
+                        progress("Installing " + Path.GetFileName(file.Path), 0.2 + 0.75 * done / total);
+                    }
+
+                    GameInstall.SetVersion(game.VersionFilePath, GameInstall.PinnedVersion);
+                    Json.Write(game.StatePath, state);
+                    progress("Installed.", 1);
+                }
+                catch
+                {
+                    progress("Install failed, putting the original files back...", 0);
+                    try { Restore(game, (s, p) => { }); } catch { }
+                    throw;
+                }
+            }
+        }
+
+        // Put the backed-up files back, delete what the mod added, unpin the version. If the launcher
+        // repaired or updated the game since (its version file is no longer pinned), the backup is out of
+        // date: only the mod's added files are removed and the launcher's files are kept.
+        public static string Restore(GameInstall game, Action<string, double> progress)
+        {
+            if (!game.ModInstalled) throw new ModException("No mod is installed.");
+            if (GameInstall.GameRunning()) throw new ModException("Close Blank Project first.");
+            InstallState state = game.ReadState();
+
+            GameVersionFile current = GameInstall.ReadVersionFile(game.VersionFilePath);
+            bool launcherTookOver = current.Version != GameInstall.PinnedVersion && File.Exists(game.BackupVersionFilePath)
+                && current.Version != GameInstall.ReadVersionFile(game.BackupVersionFilePath).Version;
+
+            int steps = state.Replaced.Count + state.Added.Count, step = 0;
+            if (!launcherTookOver)
+            {
+                foreach (string file in state.Replaced)
+                {
+                    string backup = Path.Combine(game.BackupFolder, "files", file.Replace('/', Path.DirectorySeparatorChar));
+                    if (File.Exists(backup)) File.Copy(backup, game.Full(file), true);
+                    progress("Restoring " + Path.GetFileName(file), (double)++step / Math.Max(1, steps));
+                }
+            }
+            foreach (string file in state.Added)
+            {
+                string path = game.Full(file);
+                if (File.Exists(path)) File.Delete(path);
+                RemoveEmptyFolders(Path.GetDirectoryName(path), game.GameFolder);
+                progress("Removing " + Path.GetFileName(file), (double)++step / Math.Max(1, steps));
+            }
+            if (!launcherTookOver && File.Exists(game.BackupVersionFilePath))
+                File.Copy(game.BackupVersionFilePath, game.VersionFilePath, true);
+
+            // Check the result against the launcher's own list before throwing the backup away.
+            GameVersionFile official = GameInstall.ReadVersionFile(game.VersionFilePath);
+            var bad = new List<string>();
+            foreach (string file in state.Replaced)
+            {
+                string path = game.Full(file);
+                if (official.Checksums.TryGetValue(GameInstall.Norm(file), out string expected) && (!File.Exists(path) || GameInstall.Sha256(path) != expected))
+                    bad.Add(file);
+            }
+            if (bad.Count > 0)
+                throw new ModException("These files still don't match the official game: " + string.Join(", ", bad.Take(5)) + (bad.Count > 5 ? "..." : "") +
+                    "\nThe backup was kept in \"" + game.BackupFolder + "\". Use the launcher's repair option to fix them.");
+
+            Directory.Delete(game.BackupFolder, true);
+            progress("Restored.", 1);
+            return launcherTookOver
+                ? "The launcher had already updated or repaired the game, so its files were kept and only the mod's extra files were removed."
+                : "The original game files are back. The launcher will now update the game as normal.";
+        }
+
+        private static void RemoveEmptyFolders(string folder, string stopAt)
+        {
+            string stop = Path.GetFullPath(stopAt).TrimEnd('\\');
+            while (!string.IsNullOrEmpty(folder) && Path.GetFullPath(folder).TrimEnd('\\').Length > stop.Length
+                   && Directory.Exists(folder) && !Directory.EnumerateFileSystemEntries(folder).Any())
+            {
+                Directory.Delete(folder);
+                folder = Path.GetDirectoryName(folder);
+            }
+        }
+    }
+}
