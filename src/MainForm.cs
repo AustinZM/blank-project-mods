@@ -133,7 +133,7 @@ namespace BPModManager
                 }
             }
             latestLabel.Text = latest == null ? "Latest mod: (not loaded)" : $"Latest mod: {latest.Title} ({latest.Size / 1048576.0:0} MB download)";
-            notesBox.Text = latest?.Notes?.Replace("\n", Environment.NewLine) ?? "";
+            notesBox.Text = latest?.Notes?.Replace("**", "").Replace("\r\n", "\n").Replace("\n", Environment.NewLine) ?? "";
             UpdateButtons(valid);
         }
 
