@@ -5,7 +5,8 @@
 
 Compares every file of the mod build (HeadlessBuild.BuildMod output) with the live game. Files that
 differ go in as replacements, files the live game lacks go in as additions; identical files are left
-out. Live-only files are never touched. The base version is the launcher's game version, which the
+out. Content bundles the official patch server has under the same name aren't packed: they're listed
+in OfficialFiles and the mod manager downloads them at install, so the modded game never downloads. Live-only files are never touched. The base version is the launcher's game version, which the
 mod manager checks before installing.
 """
 import argparse, hashlib, json, os, sys, zipfile, urllib.request
@@ -64,10 +65,12 @@ def main():
     bundles = [rel for rel, _ in entries if rel.startswith(SERVER_DATA) and rel.endswith(".bundle")]
     with ThreadPoolExecutor(16) as pool:
         served = dict(zip(bundles, pool.map(lambda r: official_size(r[len(SERVER_DATA):]), bundles)))
-    files, replaced, added, same, official = [], 0, 0, 0, 0
+    files, official_files, replaced, added, same, official = [], [], 0, 0, 0, 0
     for rel, full in entries:
         if served.get(rel) is not None and served[rel] == os.path.getsize(full):
+            # The mod manager fetches these from the official server at install (the game never downloads).
             official += 1
+            official_files.append(dict(Path=rel, Size=os.path.getsize(full), Sha256=sha256(full), Added=True))
             continue
         live = os.path.join(a.live_game, rel)
         size = os.path.getsize(full)
@@ -83,7 +86,8 @@ def main():
             files.append(dict(Path=rel, Size=size, Sha256=digest, Added=True))
 
     manifest = dict(Name=a.name, ModVersion=a.version, BaseVersion=base,
-                    Notes=open(a.notes, encoding="utf-8").read() if a.notes else "", Files=files)
+                    Notes=open(a.notes, encoding="utf-8").read() if a.notes else "", Files=files,
+                    OfficialBaseUrl=OFFICIAL, OfficialFiles=official_files)
     tmp = a.out + ".part"
     with zipfile.ZipFile(tmp, "w", allowZip64=True) as z:
         z.writestr("mod.json", json.dumps(manifest, indent=1), zipfile.ZIP_DEFLATED)

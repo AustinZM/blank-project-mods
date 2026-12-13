@@ -20,6 +20,10 @@ namespace BPModManager
         public string BaseVersion;     // the live game version the mod was made against (game.version)
         public string Notes;
         public List<ModFile> Files = new List<ModFile>();
+        // Unchanged content bundles: downloaded from the official patch server at install (verified
+        // against Sha256), so the modded game itself never downloads anything.
+        public string OfficialBaseUrl;
+        public List<ModFile> OfficialFiles = new List<ModFile>();
     }
 
     public class ModFile
@@ -161,7 +165,7 @@ namespace BPModManager
                     if (!File.Exists(path)) throw new ModException("Missing game file: " + replaced[i].Path + ". Use the launcher's repair option, then try again.");
                     if (live.Checksums.TryGetValue(GameInstall.Norm(replaced[i].Path), out string expected) && GameInstall.Sha256(path) != expected)
                         throw new ModException("This game file doesn't match the official one: " + replaced[i].Path + ". Use the launcher's repair option, then try again.");
-                    progress("Checking game files...", 0.2 * (i + 1) / Math.Max(1, replaced.Count));
+                    progress("Checking game files...", 0);
                 }
 
                 var state = new InstallState
@@ -199,8 +203,10 @@ namespace BPModManager
                         Directory.CreateDirectory(Path.GetDirectoryName(target));
                         entry.ExtractToFile(target, true);
                         done += file.Size;
-                        progress("Installing " + Path.GetFileName(file.Path), 0.2 + 0.75 * done / total);
+                        progress("Installing " + Path.GetFileName(file.Path), 0.2 * done / total);
                     }
+
+                    FetchOfficial(game, manifest, state, progress);
 
                     GameInstall.SetVersion(game.VersionFilePath, GameInstall.PinnedVersion);
                     Json.Write(game.StatePath, state);
@@ -213,6 +219,57 @@ namespace BPModManager
                     throw;
                 }
             }
+        }
+
+        // The unchanged official bundles, four at a time, each checked against the mod's checksum.
+        // A copy already in place from an earlier attempt is kept if it checks out.
+        private static void FetchOfficial(GameInstall game, ModManifest manifest, InstallState state, Action<string, double> progress)
+        {
+            var files = manifest.OfficialFiles ?? new List<ModFile>();
+            if (files.Count == 0) return;
+            foreach (ModFile file in files)
+            {
+                if (!File.Exists(game.Full(file.Path)) && !state.Added.Contains(file.Path)) state.Added.Add(file.Path);
+            }
+            Json.Write(game.StatePath, state);
+
+            long total = Math.Max(1, files.Sum(f => f.Size)), done = 0;
+            var errors = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            var options = new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = 4 };
+            System.Threading.Tasks.Parallel.ForEach(files, options, (file, loop) =>
+            {
+                if (!errors.IsEmpty) { loop.Stop(); return; }
+                string target = game.Full(file.Path);
+                try
+                {
+                    if (!(File.Exists(target) && new FileInfo(target).Length == file.Size && GameInstall.Sha256(target) == file.Sha256))
+                    {
+                        Directory.CreateDirectory(Path.GetDirectoryName(target));
+                        // The server keeps the same subfolders as the game's ServerData/<target>/ folder.
+                        const string marker = "/StandaloneWindows64/";
+                        int at = file.Path.IndexOf(marker, StringComparison.Ordinal);
+                        string url = manifest.OfficialBaseUrl + (at >= 0 ? file.Path.Substring(at + marker.Length) : Path.GetFileName(file.Path));
+                        for (int attempt = 1; ; attempt++)
+                        {
+                            ModSource.DownloadTo(url, target + ".part");
+                            if (GameInstall.Sha256(target + ".part") == file.Sha256) break;
+                            if (attempt == 3) throw new ModException("Downloaded content didn't match: " + Path.GetFileName(file.Path));
+                        }
+                        if (File.Exists(target)) File.Delete(target);
+                        File.Move(target + ".part", target);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    try { if (File.Exists(target + ".part")) File.Delete(target + ".part"); } catch { }
+                    errors.Enqueue(ex is ModException ? ex.Message : "Couldn't download " + Path.GetFileName(file.Path) + " from the official server: " + ex.Message);
+                    loop.Stop();
+                    return;
+                }
+                long now = System.Threading.Interlocked.Add(ref done, file.Size);
+                progress($"Getting game content from the official server ({now / 1048576} of {total / 1048576} MB)...", 0.2 + 0.78 * now / total);
+            });
+            if (errors.TryDequeue(out string error)) throw new ModException(error);
         }
 
         // Put the backed-up files back, delete what the mod added, unpin the version. If the launcher

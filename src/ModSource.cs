@@ -57,6 +57,18 @@ namespace BPModManager
             }
         }
 
+        // One file, synchronously (the installer runs on a worker thread).
+        public static void DownloadTo(string url, string path)
+        {
+            using (var response = Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead).GetAwaiter().GetResult())
+            {
+                response.EnsureSuccessStatusCode();
+                using (var input = response.Content.ReadAsStreamAsync().GetAwaiter().GetResult())
+                using (var output = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20))
+                    input.CopyTo(output, 1 << 20);
+            }
+        }
+
         // Into the download cache, reusing a complete copy from before.
         public static async Task<string> Download(ModRelease release, Action<double> progress, CancellationToken ct)
         {
