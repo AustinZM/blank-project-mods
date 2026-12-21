@@ -17,6 +17,9 @@ namespace BPModManager
         public string AssetName;
         public string DownloadUrl;
         public long Size;
+        public string IndexUrl;        // the release's .index.json, for small updates (null on releases before 0.3.2)
+
+        public Version ModVersion => System.Version.TryParse((Tag ?? "").TrimStart('v', 'V'), out Version v) ? v : null;
 
         // The game version the mod is made for, from the asset name make_mod.py gives it
         // ("...-game-1.0.31.bpmod"), so a mismatch is caught before the download. Null if the name
@@ -35,7 +38,7 @@ namespace BPModManager
     public static class ModSource
     {
         public const string Repository = "AustinZM/blank-project-mods";
-        private static readonly HttpClient Http;
+        internal static readonly HttpClient Http;
 
         static ModSource()
         {
@@ -57,6 +60,9 @@ namespace BPModManager
                     .OfType<Dictionary<string, object>>()
                     .FirstOrDefault(x => (x["name"] as string ?? "").EndsWith(".bpmod", StringComparison.OrdinalIgnoreCase));
                 if (asset == null) return null;
+                var index = (release["assets"] as System.Collections.IEnumerable)
+                    .OfType<Dictionary<string, object>>()
+                    .FirstOrDefault(x => (x["name"] as string ?? "").EndsWith(".index.json", StringComparison.OrdinalIgnoreCase));
                 return new ModRelease
                 {
                     Tag = release["tag_name"] as string,
@@ -65,6 +71,7 @@ namespace BPModManager
                     AssetName = asset["name"] as string,
                     DownloadUrl = asset["browser_download_url"] as string,
                     Size = Convert.ToInt64(asset["size"]),
+                    IndexUrl = index?["browser_download_url"] as string,
                 };
             }
         }

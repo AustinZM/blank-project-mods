@@ -136,13 +136,16 @@ namespace BPModManager
             string mismatch = valid && latest != null && !game.ModInstalled ? LatestMismatch() : null;
             latestLabel.ForeColor = mismatch == null ? SystemColors.ControlText : Color.Firebrick;
             if (mismatch != null) latestLabel.Text += Environment.NewLine + "Doesn't match your game: " + GameVersionText() + ".";
+            if (valid && UpdateAvailable()) latestLabel.Text += Environment.NewLine + "An update for your installed mod: only the changed parts are downloaded.";
             notesBox.Text = latest?.Notes?.Replace("**", "").Replace("\r\n", "\n").Replace("\n", Environment.NewLine) ?? "";
             UpdateButtons(valid);
         }
 
         private void UpdateButtons(bool valid)
         {
-            installButton.Enabled = !busy && valid && latest != null && !game.ModInstalled;
+            bool update = valid && UpdateAvailable();
+            installButton.Text = update ? "Update Mod" : "Install Latest Mod";
+            installButton.Enabled = !busy && valid && latest != null && (!game.ModInstalled || update);
             fileButton.Enabled = !busy && valid && !game.ModInstalled;
             restoreButton.Enabled = !busy && valid && game.ModInstalled;
             browseButton.Enabled = !busy;
@@ -161,6 +164,19 @@ namespace BPModManager
                 Status("Couldn't check for mods: " + ex.Message, 0);
             }
             RefreshState();
+        }
+
+        // The latest release is a newer version of the installed mod, for the same game version, and
+        // publishes the index that small updates need.
+        private bool UpdateAvailable()
+        {
+            if (latest?.IndexUrl == null || latest.ModVersion == null || !game.ModInstalled) return false;
+            try
+            {
+                InstallState state = game.ReadState();
+                return latest.GameVersion == state.BaseVersion && Version.TryParse(state.ModVersion, out Version installed) && latest.ModVersion > installed;
+            }
+            catch { return false; }
         }
 
         private string GameVersionText()
@@ -185,6 +201,11 @@ namespace BPModManager
         private async Task InstallLatest()
         {
             if (latest == null) return;
+            if (game.ModInstalled)
+            {
+                if (UpdateAvailable()) await Run(() => Task.Run(() => ModUpdater.Update(game, latest, Status)));
+                return;
+            }
             string mismatch = LatestMismatch();
             if (mismatch != null)
             {

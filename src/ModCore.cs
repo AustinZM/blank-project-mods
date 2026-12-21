@@ -32,6 +32,10 @@ namespace BPModManager
         public long Size;
         public string Sha256;
         public bool Added;             // true: not in the live game (removed again on restore)
+        // Only in a release's index (the .index.json beside its .bpmod), for updates: where the file's
+        // bytes start in the .bpmod (stored uncompressed) and its chunks ("name:size,...", see Chunker).
+        public long DataOffset;
+        public string Chunks;
     }
 
     // Written next to the game folder while a mod is installed: what to undo.
@@ -223,7 +227,7 @@ namespace BPModManager
 
         // The unchanged official bundles, four at a time, each checked against the mod's checksum.
         // A copy already in place from an earlier attempt is kept if it checks out.
-        private static void FetchOfficial(GameInstall game, ModManifest manifest, InstallState state, Action<string, double> progress)
+        internal static void FetchOfficial(GameInstall game, ModManifest manifest, InstallState state, Action<string, double> progress)
         {
             var files = manifest.OfficialFiles ?? new List<ModFile>();
             if (files.Count == 0) return;

@@ -8,6 +8,8 @@ Installs community mods over the official Blank Project client, and puts the ori
 2. Run it. It finds the launcher in `C:\Games\Blank Project Launcher`; if yours is elsewhere, click **Browse...** and pick the folder that has `Blank Project Launcher.exe` and the `Game` folder.
 3. Click **Install Latest Mod**. Start the game from the launcher as usual.
 
+When a new mod version for your game version comes out, the button reads **Update Mod**: only the changed parts are downloaded.
+
 When a game update comes out, the game tells you on start-up. Open the mod manager, click **Restore Original Game**, then update with the launcher. Install the mod again once a version for the new update is out.
 
 Needs Windows 10 or 11 (it uses .NET Framework 4.8, which Windows already has).
@@ -29,6 +31,8 @@ Needs Windows 10 or 11 (it uses .NET Framework 4.8, which Windows already has).
    python -I tools/make_mod.py "<BP Mod Build>" "<Launcher>\Game" "<Launcher>\Blank Project Launcher_Data\Patching\game.version" out\<name>.bpmod --name "..." --version X.Y.Z --notes notes.md
    ```
 
-3. Publish a GitHub release here with the `.bpmod` attached (the manager picks the first `.bpmod` asset of the latest release).
+3. Publish a GitHub release here with the `.bpmod` and the `.index.json` make_mod.py writes next to it attached (the manager picks the first `.bpmod` asset of the latest release).
+
+Updates: files in a package are stored uncompressed, and the index lists where each one starts and its content-defined chunks (tools/cdc.py; src/ModUpdate.cs cuts the same way). When a newer release for the same game version is out, the manager's "Update Mod" keeps files that are already right, rebuilds changed ones from chunks of the installed files, and downloads only the missing byte ranges of the release's `.bpmod`.
 
 Build the manager with `dotnet build src -c Release`.
