@@ -17,6 +17,18 @@ namespace BPModManager
         public string AssetName;
         public string DownloadUrl;
         public long Size;
+
+        // The game version the mod is made for, from the asset name make_mod.py gives it
+        // ("...-game-1.0.31.bpmod"), so a mismatch is caught before the download. Null if the name
+        // doesn't say; the package's own manifest is still checked at install.
+        public string GameVersion
+        {
+            get
+            {
+                var m = System.Text.RegularExpressions.Regex.Match(AssetName ?? "", @"-game-(\d+(?:\.\d+)+)\.bpmod$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                return m.Success ? m.Groups[1].Value : null;
+            }
+        }
     }
 
     // Mods are published as GitHub releases of this repository, one .bpmod (zip) asset each.

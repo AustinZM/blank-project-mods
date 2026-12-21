@@ -132,7 +132,10 @@ namespace BPModManager
                     modLabel.Text = "Installed mod: none (original game)";
                 }
             }
-            latestLabel.Text = latest == null ? "Latest mod: (not loaded)" : $"Latest mod: {latest.Title} ({latest.Size / 1048576.0:0} MB download)";
+            latestLabel.Text = latest == null ? "Latest mod: (not loaded)" : $"Latest mod: {latest.Title} for game {latest.GameVersion ?? "?"} ({latest.Size / 1048576.0:0} MB download)";
+            string mismatch = valid && latest != null && !game.ModInstalled ? LatestMismatch() : null;
+            latestLabel.ForeColor = mismatch == null ? SystemColors.ControlText : Color.Firebrick;
+            if (mismatch != null) latestLabel.Text += Environment.NewLine + "Doesn't match your game: " + GameVersionText() + ".";
             notesBox.Text = latest?.Notes?.Replace("**", "").Replace("\r\n", "\n").Replace("\n", Environment.NewLine) ?? "";
             UpdateButtons(valid);
         }
@@ -160,9 +163,34 @@ namespace BPModManager
             RefreshState();
         }
 
+        private string GameVersionText()
+        {
+            try { return GameInstall.ReadVersionFile(game.VersionFilePath).Version; } catch { return null; }
+        }
+
+        // Why the latest mod can't go on this game, or null if it can. Checked before anything is downloaded.
+        private string LatestMismatch()
+        {
+            string modFor = latest.GameVersion;
+            if (modFor == null) return null;
+            string gameVersion = GameVersionText();
+            if (gameVersion == null) return "The game's version couldn't be read. Use the launcher's repair option, then try again.";
+            if (gameVersion == modFor) return null;
+            bool gameNewer = Version.TryParse(gameVersion, out Version g) && Version.TryParse(modFor, out Version m) && g > m;
+            return gameNewer
+                ? $"The latest mod is made for game version {modFor}, but your game is {gameVersion}.\n\nA mod for {gameVersion} hasn't been released yet. Play the original game until it is, then click \"Install Latest Mod\" again."
+                : $"The latest mod is made for game version {modFor}, but your game is {gameVersion}.\n\nUpdate the game with the launcher first, then come back and click \"Install Latest Mod\".";
+        }
+
         private async Task InstallLatest()
         {
             if (latest == null) return;
+            string mismatch = LatestMismatch();
+            if (mismatch != null)
+            {
+                MessageBox.Show(this, mismatch, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
             await Run(async () =>
             {
                 string path = await ModSource.Download(latest, p => Status("Downloading " + latest.AssetName + "...", p), CancellationToken.None);
