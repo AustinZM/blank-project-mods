@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -24,6 +25,17 @@ namespace BPModManager
         // against Sha256), so the modded game itself never downloads anything.
         public string OfficialBaseUrl;
         public List<ModFile> OfficialFiles = new List<ModFile>();
+        // Only in a small release's index (.parts.json, tools/make_parts.py): the published files the
+        // mod's parts are in. An empty Url is the release's own .bpdata.
+        public int Format;
+        public List<ModSourceFile> Sources;
+    }
+
+    public class ModSourceFile
+    {
+        public string Name;
+        public string Url;
+        public long Size;
     }
 
     public class ModFile
@@ -36,6 +48,8 @@ namespace BPModManager
         // bytes start in the .bpmod (stored uncompressed) and its chunks ("name:size,...", see Chunker).
         public long DataOffset;
         public string Chunks;
+        // In a small release's index, instead of DataOffset: "source:offset:length,..." in file order.
+        public string Parts;
     }
 
     // Written next to the game folder while a mod is installed: what to undo.
@@ -101,7 +115,39 @@ namespace BPModManager
             return result;
         }
 
-        public static bool GameRunning() => Process.GetProcessesByName(Path.GetFileNameWithoutExtension(GameExe)).Length > 0;
+        // Whether this install's game is open. A copy running from another folder doesn't matter; one
+        // whose folder Windows won't tell counts as this one.
+        public bool GameRunning()
+        {
+            string exe = Path.GetFullPath(Path.Combine(GameFolder, GameExe));
+            foreach (Process process in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(GameExe)))
+            {
+                using (process)
+                {
+                    string path = ProcessPath(process.Id);
+                    if (path == null || string.Equals(Path.GetFullPath(path), exe, StringComparison.OrdinalIgnoreCase)) return true;
+                }
+            }
+            return false;
+        }
+
+        private static string ProcessPath(int id)
+        {
+            const int queryLimitedInformation = 0x1000;
+            IntPtr handle = OpenProcess(queryLimitedInformation, false, id);
+            if (handle == IntPtr.Zero) return null;
+            try
+            {
+                var path = new StringBuilder(32768);
+                int length = path.Capacity;
+                return QueryFullProcessImageName(handle, 0, path, ref length) ? path.ToString() : null;
+            }
+            finally { CloseHandle(handle); }
+        }
+
+        [DllImport("kernel32.dll")] private static extern IntPtr OpenProcess(int access, bool inherit, int id);
+        [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern bool QueryFullProcessImageName(IntPtr handle, int flags, StringBuilder path, ref int length);
 
         public static string Norm(string relative) => relative.Replace('\\', '/').TrimStart('/');
 
@@ -147,81 +193,93 @@ namespace BPModManager
         // puts everything back as it was.
         public static void Install(GameInstall game, string packagePath, Action<string, double> progress)
         {
-            if (game.ModInstalled) throw new ModException("A mod is already installed. Restore the original game first.");
-            if (GameInstall.GameRunning()) throw new ModException("Close Blank Project first.");
-
             using (var zip = ZipFile.OpenRead(packagePath))
             {
-                ModManifest manifest = ReadManifest(zip);
-                GameVersionFile live = GameInstall.ReadVersionFile(game.VersionFilePath);
-                if (live.Version == GameInstall.PinnedVersion)
-                    throw new ModException("The launcher's game version is pinned but no mod record was found. Use the launcher's repair option first.");
-                if (live.Version != manifest.BaseVersion)
-                    throw new ModException($"This mod is for game version {manifest.BaseVersion}, but this game is {live.Version}. Update the game with the launcher, then get the mod made for that version.");
+                Install(game, ReadManifest(zip), () => { }, (file, target) =>
+                {
+                    var entry = zip.GetEntry("files/" + file.Path) ?? throw new ModException("The mod package is missing " + file.Path + ".");
+                    entry.ExtractToFile(target, true);
+                }, progress);
+            }
+        }
 
-                // Every file the mod replaces must be the official one, or the backup would keep a
-                // broken or already modded file.
+        // prepare runs after the checks and before anything in the game changes; place puts one mod file
+        // at its path.
+        internal static void Install(GameInstall game, ModManifest manifest, Action prepare, Action<ModFile, string> place, Action<string, double> progress)
+        {
+            if (game.ModInstalled) throw new ModException("A mod is already installed. Restore the original game first.");
+            if (game.GameRunning()) throw new ModException("Close Blank Project first.");
+
+            GameVersionFile live = GameInstall.ReadVersionFile(game.VersionFilePath);
+            if (live.Version == GameInstall.PinnedVersion)
+                throw new ModException("The launcher's game version is pinned but no mod record was found. Use the launcher's repair option first.");
+            if (live.Version != manifest.BaseVersion)
+                throw new ModException($"This mod is for game version {manifest.BaseVersion}, but this game is {live.Version}. Update the game with the launcher, then get the mod made for that version.");
+
+            // Every file the mod replaces must be the official one, or the backup would keep a
+            // broken or already modded file.
+            progress("Checking game files...", 0);
+            var replaced = manifest.Files.Where(f => !f.Added).ToList();
+            for (int i = 0; i < replaced.Count; i++)
+            {
+                string path = game.Full(replaced[i].Path);
+                if (!File.Exists(path)) throw new ModException("Missing game file: " + replaced[i].Path + ". Use the launcher's repair option, then try again.");
+                if (live.Checksums.TryGetValue(GameInstall.Norm(replaced[i].Path), out string expected) && GameInstall.Sha256(path) != expected)
+                    throw new ModException("This game file doesn't match the official one: " + replaced[i].Path + ". Use the launcher's repair option, then try again.");
                 progress("Checking game files...", 0);
-                var replaced = manifest.Files.Where(f => !f.Added).ToList();
-                for (int i = 0; i < replaced.Count; i++)
-                {
-                    string path = game.Full(replaced[i].Path);
-                    if (!File.Exists(path)) throw new ModException("Missing game file: " + replaced[i].Path + ". Use the launcher's repair option, then try again.");
-                    if (live.Checksums.TryGetValue(GameInstall.Norm(replaced[i].Path), out string expected) && GameInstall.Sha256(path) != expected)
-                        throw new ModException("This game file doesn't match the official one: " + replaced[i].Path + ". Use the launcher's repair option, then try again.");
-                    progress("Checking game files...", 0);
-                }
+            }
 
-                var state = new InstallState
-                {
-                    ModName = manifest.Name, ModVersion = manifest.ModVersion, BaseVersion = manifest.BaseVersion,
-                    InstalledAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm"),
-                };
-                if (Directory.Exists(game.BackupFolder)) Directory.Delete(game.BackupFolder, true);
-                Directory.CreateDirectory(game.BackupFolder);
-                File.Copy(game.VersionFilePath, game.BackupVersionFilePath);
+            prepare();
+            if (game.GameRunning()) throw new ModException("Close Blank Project first.");
 
-                try
+            var state = new InstallState
+            {
+                ModName = manifest.Name, ModVersion = manifest.ModVersion, BaseVersion = manifest.BaseVersion,
+                InstalledAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm"),
+            };
+            if (Directory.Exists(game.BackupFolder)) Directory.Delete(game.BackupFolder, true);
+            Directory.CreateDirectory(game.BackupFolder);
+            File.Copy(game.VersionFilePath, game.BackupVersionFilePath);
+
+            try
+            {
+                long total = Math.Max(1, manifest.Files.Sum(f => f.Size));
+                long done = 0;
+                foreach (ModFile file in manifest.Files)
                 {
-                    long total = Math.Max(1, manifest.Files.Sum(f => f.Size));
-                    long done = 0;
-                    foreach (ModFile file in manifest.Files)
+                    string target = game.Full(file.Path);
+                    bool exists = File.Exists(target);
+                    if (exists)
                     {
-                        string target = game.Full(file.Path);
-                        bool exists = File.Exists(target);
-                        if (exists)
-                        {
-                            string backup = Path.Combine(game.BackupFolder, "files", file.Path.Replace('/', Path.DirectorySeparatorChar));
-                            Directory.CreateDirectory(Path.GetDirectoryName(backup));
-                            File.Copy(target, backup, true);
-                            state.Replaced.Add(file.Path);
-                        }
-                        else
-                        {
-                            state.Added.Add(file.Path);
-                        }
-                        // Recorded before the copy so a failure part-way still undoes this file.
-                        Json.Write(game.StatePath, state);
-
-                        var entry = zip.GetEntry("files/" + file.Path) ?? throw new ModException("The mod package is missing " + file.Path + ".");
-                        Directory.CreateDirectory(Path.GetDirectoryName(target));
-                        entry.ExtractToFile(target, true);
-                        done += file.Size;
-                        progress("Installing " + Path.GetFileName(file.Path), 0.2 * done / total);
+                        string backup = Path.Combine(game.BackupFolder, "files", file.Path.Replace('/', Path.DirectorySeparatorChar));
+                        Directory.CreateDirectory(Path.GetDirectoryName(backup));
+                        File.Copy(target, backup, true);
+                        state.Replaced.Add(file.Path);
                     }
-
-                    FetchOfficial(game, manifest, state, progress);
-
-                    GameInstall.SetVersion(game.VersionFilePath, GameInstall.PinnedVersion);
+                    else
+                    {
+                        state.Added.Add(file.Path);
+                    }
+                    // Recorded before the copy so a failure part-way still undoes this file.
                     Json.Write(game.StatePath, state);
-                    progress("Installed.", 1);
+
+                    Directory.CreateDirectory(Path.GetDirectoryName(target));
+                    place(file, target);
+                    done += file.Size;
+                    progress("Installing " + Path.GetFileName(file.Path), 0.2 * done / total);
                 }
-                catch
-                {
-                    progress("Install failed, putting the original files back...", 0);
-                    try { Restore(game, (s, p) => { }); } catch { }
-                    throw;
-                }
+
+                FetchOfficial(game, manifest, state, progress);
+
+                GameInstall.SetVersion(game.VersionFilePath, GameInstall.PinnedVersion);
+                Json.Write(game.StatePath, state);
+                progress("Installed.", 1);
+            }
+            catch
+            {
+                progress("Install failed, putting the original files back...", 0);
+                try { Restore(game, (s, p) => { }); } catch { }
+                throw;
             }
         }
 
@@ -282,7 +340,7 @@ namespace BPModManager
         public static string Restore(GameInstall game, Action<string, double> progress)
         {
             if (!game.ModInstalled) throw new ModException("No mod is installed.");
-            if (GameInstall.GameRunning()) throw new ModException("Close Blank Project first.");
+            if (game.GameRunning()) throw new ModException("Close Blank Project first.");
             InstallState state = game.ReadState();
 
             GameVersionFile current = GameInstall.ReadVersionFile(game.VersionFilePath);

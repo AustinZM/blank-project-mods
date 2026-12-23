@@ -2,7 +2,7 @@
 around them, so an insertion or change early in a file leaves the later chunks the same. A mod update
 then only carries the chunks the installed version doesn't have.
 
-The manager (src/Chunks.cs) cuts the same way; any change here must be made there too, and the
+The manager (src/ModUpdate.cs) cuts the same way; any change here must be made there too, and the
 format version in the manifest bumped.
 
 Edges: s = sum of GEAR[byte] over the last WINDOW bytes (uint32, wrapping); a chunk may end after a

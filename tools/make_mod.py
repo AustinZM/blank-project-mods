@@ -1,19 +1,22 @@
 """Make a Blank Project mod package (.bpmod) from a mod build.
 
     python -I make_mod.py <mod build folder> <live Game folder> <launcher game.version> <out.bpmod>
-                          --name "..." --version 1.0.0 [--notes notes.md]
+                          --name "..." --version 1.0.0 [--notes notes.md] [--base v0.3.2]
 
 Compares every file of the mod build (HeadlessBuild.BuildMod output) with the live game. Files that
 differ go in as replacements, files the live game lacks go in as additions; identical files are left
 out. Content bundles the official patch server has under the same name aren't packed: they're listed
 in OfficialFiles and the mod manager downloads them at install, so the modded game never downloads. Live-only files are never touched. The base version is the launcher's game version, which the
 mod manager checks before installing.
+
+With --base (the latest published release), also writes the small upload: see make_parts.py.
 """
 import argparse, hashlib, json, os, sys, zipfile, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python -I leaves this folder off the path
 import check_bundles
 import cdc
+import make_parts
 
 SKIP_DIRS = ("_BurstDebugInformation_DoNotShip",)
 # Remote bundles: the mod's catalog keeps the official server address (ModBundleRedirect loads a local
@@ -57,11 +60,18 @@ def main():
     ap.add_argument("--name", required=True)
     ap.add_argument("--version", required=True)
     ap.add_argument("--notes")
+    ap.add_argument("--base", help="tag of the published release to build a small upload on")
     a = ap.parse_args()
 
     base = json.load(open(a.game_version, encoding="utf-8-sig"))["Version"]
     if base == "999.999.999":
         sys.exit("The launcher's game version is pinned (a mod is installed): restore the original game first.")
+
+    # The debug tools are for the test build only (HeadlessBuild: BP_MOD compiles them out here).
+    code = open(os.path.join(a.mod_build, "BlankProject_Data/Managed/Assembly-CSharp.dll"), "rb").read()
+    tools = [t for t in ("FeaturesMenu", "FakeSummon", "AssetDump") if t.encode() in code]
+    if tools:
+        sys.exit("This build has the debug tools in it (%s): build it with HeadlessBuild.BuildMod." % ", ".join(tools))
 
     entries = sorted(walk(a.mod_build))
     bundles = [rel for rel, _ in entries if rel.startswith(SERVER_DATA) and rel.endswith(".bundle")]
@@ -134,6 +144,8 @@ def main():
     total = sum(f["Size"] for f in files)
     print(f"base {base}: {replaced} replaced, {added} added, {same} unchanged, {official} bundles from the official server; "
           f"{total / 1048576:.0f} MB of files, package {os.path.getsize(a.out) / 1048576:.0f} MB -> {a.out}")
+    if a.base:
+        make_parts.make(a.out, a.base)
 
 
 if __name__ == "__main__":

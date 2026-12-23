@@ -17,28 +17,33 @@ namespace BPModManager
         public string AssetName;
         public string DownloadUrl;
         public long Size;
-        public string IndexUrl;        // the release's .index.json, for small updates (null on releases before 0.3.2)
+        public string IndexUrl;        // the release's index, for small updates (null on releases before 0.3.2)
+        public bool Small;             // only the new parts are in it (.bpdata); the rest is in earlier releases
 
         public Version ModVersion => System.Version.TryParse((Tag ?? "").TrimStart('v', 'V'), out Version v) ? v : null;
 
         // The game version the mod is made for, from the asset name make_mod.py gives it
-        // ("...-game-1.0.31.bpmod"), so a mismatch is caught before the download. Null if the name
+        // ("...-game-1.0.31.bpmod" or ".bpdata"), so a mismatch is caught before the download. Null if the name
         // doesn't say; the package's own manifest is still checked at install.
         public string GameVersion
         {
             get
             {
-                var m = System.Text.RegularExpressions.Regex.Match(AssetName ?? "", @"-game-(\d+(?:\.\d+)+)\.bpmod$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                var m = System.Text.RegularExpressions.Regex.Match(AssetName ?? "", @"-game-(\d+(?:\.\d+)+)\.(?:bpmod|bpdata)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
                 return m.Success ? m.Groups[1].Value : null;
             }
         }
     }
 
-    // Mods are published as GitHub releases of this repository, one .bpmod (zip) asset each.
+    // Mods are published as GitHub releases of this repository: a full one has a .bpmod (zip) and its
+    // .index.json, a small one a .bpdata (only what earlier releases don't have) and its .parts.json.
     public static class ModSource
     {
         public const string Repository = "AustinZM/blank-project-mods";
         internal static readonly HttpClient Http;
+
+        // The mod manager attached to the latest release, set by Latest. Null if it has none.
+        public static ManagerRelease Manager { get; private set; }
 
         static ModSource()
         {
@@ -56,13 +61,27 @@ namespace BPModManager
                 if (response.StatusCode == HttpStatusCode.NotFound) return null;
                 response.EnsureSuccessStatusCode();
                 var release = Json.Parse<Dictionary<string, object>>(await response.Content.ReadAsStringAsync());
-                var asset = (release.TryGetValue("assets", out object a) ? a as System.Collections.IEnumerable : null)?
-                    .OfType<Dictionary<string, object>>()
-                    .FirstOrDefault(x => (x["name"] as string ?? "").EndsWith(".bpmod", StringComparison.OrdinalIgnoreCase));
+                var assets = ((release.TryGetValue("assets", out object a) ? a as System.Collections.IEnumerable : null) ?? new object[0])
+                    .OfType<Dictionary<string, object>>().ToList();
+                Dictionary<string, object> Asset(string ending) =>
+                    assets.FirstOrDefault(x => (x["name"] as string ?? "").EndsWith(ending, StringComparison.OrdinalIgnoreCase));
+                Manager = assets
+                    .Select(x => new ManagerRelease
+                    {
+                        Version = ManagerRelease.VersionFromName(x["name"] as string),
+                        DownloadUrl = x["browser_download_url"] as string,
+                        Sha256 = x.TryGetValue("digest", out object d) && d is string digest && digest.StartsWith("sha256:") ? digest.Substring(7) : null,
+                    })
+                    .Where(x => x.Version != null).OrderByDescending(x => x.Version).FirstOrDefault();
+                var asset = Asset(".bpdata");
+                var index = Asset(".parts.json");
+                bool small = asset != null && index != null;
+                if (!small)
+                {
+                    asset = Asset(".bpmod");
+                    index = Asset(".index.json");
+                }
                 if (asset == null) return null;
-                var index = (release["assets"] as System.Collections.IEnumerable)
-                    .OfType<Dictionary<string, object>>()
-                    .FirstOrDefault(x => (x["name"] as string ?? "").EndsWith(".index.json", StringComparison.OrdinalIgnoreCase));
                 return new ModRelease
                 {
                     Tag = release["tag_name"] as string,
@@ -72,6 +91,7 @@ namespace BPModManager
                     DownloadUrl = asset["browser_download_url"] as string,
                     Size = Convert.ToInt64(asset["size"]),
                     IndexUrl = index?["browser_download_url"] as string,
+                    Small = small,
                 };
             }
         }
@@ -88,19 +108,28 @@ namespace BPModManager
             }
         }
 
-        // Into the download cache, reusing a complete copy from before.
-        public static async Task<string> Download(ModRelease release, Action<double> progress, CancellationToken ct)
+        public static string CacheFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Blank Project Mod Manager", "Downloads");
+
+        // The complete copy of a published file from an earlier download, or null.
+        public static string Cached(string name, long size)
         {
-            string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Blank Project Mod Manager", "Downloads");
-            Directory.CreateDirectory(folder);
-            string path = Path.Combine(folder, release.AssetName);
-            if (File.Exists(path) && new FileInfo(path).Length == release.Size) return path;
+            string path = Path.Combine(CacheFolder, Path.GetFileName(name));
+            return File.Exists(path) && new FileInfo(path).Length == size ? path : null;
+        }
+
+        // Into the download cache, reusing a complete copy from before.
+        public static async Task<string> Download(string name, string url, long size, Action<double> progress, CancellationToken ct)
+        {
+            string cached = Cached(name, size);
+            if (cached != null) return cached;
+            Directory.CreateDirectory(CacheFolder);
+            string path = Path.Combine(CacheFolder, Path.GetFileName(name));
 
             string partial = path + ".part";
-            using (var response = await Http.GetAsync(release.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct))
+            using (var response = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct))
             {
                 response.EnsureSuccessStatusCode();
-                long total = response.Content.Headers.ContentLength ?? release.Size;
+                long total = response.Content.Headers.ContentLength ?? size;
                 using (var input = await response.Content.ReadAsStreamAsync())
                 using (var output = new FileStream(partial, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20))
                 {
@@ -115,6 +144,7 @@ namespace BPModManager
                     }
                 }
             }
+            if (new FileInfo(partial).Length != size) throw new ModException("The download of " + name + " ended early. Try again.");
             if (File.Exists(path)) File.Delete(path);
             File.Move(partial, path);
             return path;

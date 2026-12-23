@@ -69,30 +69,76 @@ namespace BPModManager
                 .ToList();
     }
 
-    // Moves an installed mod to a newer release of it made for the same game version, downloading only
-    // what changed: files already right are kept, and a changed file is rebuilt from the chunks the
-    // installed files already have plus byte ranges of the new release's .bpmod (its files are stored
-    // uncompressed, and the release's index gives where each one starts).
+    // Builds a release's files from what is already here plus what is published: chunks of installed
+    // files, byte ranges of the releases it names (their files are stored uncompressed), or a complete
+    // copy of one in the download cache. Everything is built and checked in a staging folder first.
     public static class ModUpdater
     {
-        private class Piece { public string Source; public long Offset; public int Size; public string Name; public bool Remote; }
+        private const int NewestFormat = 2;
+
+        // A stretch of a file: from a local file, or from Sources[Source] when Local is null.
+        private class Piece { public string Local; public int Source; public long Offset; public long Size; }
 
         private class Plan { public ModFile File; public List<Piece> Pieces; }
 
-        public static string Update(GameInstall game, ModRelease release, Action<string, double> progress)
+        // A release's file list, with Sources and every file's Parts filled in for both kinds of release.
+        private static ModManifest ReadIndex(ModRelease release, Action<string, double> progress)
         {
-            if (!game.ModInstalled) throw new ModException("No mod is installed.");
-            if (GameInstall.GameRunning()) throw new ModException("Close Blank Project first.");
-            InstallState state = game.ReadState();
-
-            progress("Reading the new mod's file list...", 0);
-            string indexText;
+            progress("Reading the mod's file list...", 0);
+            string text;
             using (var response = ModSource.Http.GetAsync(release.IndexUrl).GetAwaiter().GetResult())
             {
                 response.EnsureSuccessStatusCode();
-                indexText = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                text = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
             }
-            ModManifest manifest = Json.Parse<ModManifest>(indexText);
+            ModManifest manifest = Json.Parse<ModManifest>(text);
+            if (manifest.Format > NewestFormat)
+                throw new ModException("This mod needs a newer Blank Project Mod Manager. Get the latest one from github.com/" + ModSource.Repository + "/releases.");
+            if (manifest.Sources == null || manifest.Sources.Count == 0)
+            {
+                manifest.Sources = new List<ModSourceFile> { new ModSourceFile { Name = release.AssetName } };
+                foreach (ModFile file in manifest.Files) file.Parts = $"0:{file.DataOffset}:{file.Size}";
+            }
+            foreach (ModSourceFile source in manifest.Sources.Where(x => string.IsNullOrEmpty(x.Url)))
+            {
+                source.Url = release.DownloadUrl;
+                source.Size = release.Size;
+            }
+            return manifest;
+        }
+
+        // A fresh install of a small release.
+        public static void Install(GameInstall game, ModRelease release, Action<string, double> progress)
+        {
+            if (game.ModInstalled) throw new ModException("A mod is already installed. Restore the original game first.");
+            if (game.GameRunning()) throw new ModException("Close Blank Project first.");
+            ModManifest manifest = ReadIndex(release, progress);
+            string staging = Path.Combine(game.LauncherFolder, "Mod Download");   // same drive, so files are moved in
+            try
+            {
+                ModInstaller.Install(game, manifest,
+                    () => Build(manifest, manifest.Files.Select(f => new Plan { File = f, Pieces = RemotePieces(f) }).ToList(), staging, progress),
+                    (file, target) =>
+                    {
+                        if (File.Exists(target)) File.Delete(target);
+                        File.Move(Staged(staging, file.Path), target);
+                    }, progress);
+            }
+            finally
+            {
+                try { if (Directory.Exists(staging)) Directory.Delete(staging, true); } catch { }
+            }
+        }
+
+        // Moves an installed mod to a newer release of it made for the same game version, downloading only
+        // what changed.
+        public static string Update(GameInstall game, ModRelease release, Action<string, double> progress)
+        {
+            if (!game.ModInstalled) throw new ModException("No mod is installed.");
+            if (game.GameRunning()) throw new ModException("Close Blank Project first.");
+            InstallState state = game.ReadState();
+
+            ModManifest manifest = ReadIndex(release, progress);
             if (manifest.BaseVersion != state.BaseVersion)
                 throw new ModException($"The new mod is for game version {manifest.BaseVersion}, but the installed one is for {state.BaseVersion}. Restore the original game, update it with the launcher, then install the new mod.");
             if (GameInstall.ReadVersionFile(game.VersionFilePath).Version != GameInstall.PinnedVersion)
@@ -100,9 +146,8 @@ namespace BPModManager
 
             var installed = new HashSet<string>(state.Replaced.Concat(state.Added), StringComparer.OrdinalIgnoreCase);
             string staging = Path.Combine(game.BackupFolder, "update");
-            if (Directory.Exists(staging)) Directory.Delete(staging, true);
 
-            // What each changed file is made of: chunks found in the installed files, or ranges to download.
+            // What each changed file is made of: chunks found in the installed files, or published parts.
             progress("Checking which files changed...", 0);
             var plans = new List<Plan>();
             var pool = new Dictionary<string, Piece>();
@@ -117,78 +162,19 @@ namespace BPModManager
                     if (installed.Contains(file.Path) && File.Exists(target) && new FileInfo(target).Length == file.Size && GameInstall.Sha256(target) == file.Sha256)
                         continue;
 
-                    var plan = new Plan { File = file, Pieces = new List<Piece>() };
-                    var chunks = Chunker.Parse(file.Chunks);
-                    if (chunks.Count == 0)
-                    {
-                        plan.Pieces.Add(new Piece { Remote = true, Offset = file.DataOffset, Size = (int)file.Size });
-                    }
-                    else
-                    {
-                        // The installed file at the same path, or the bundle it replaces (same name before
-                        // the content hash), usually holds most of the new one.
-                        foreach (string source in installed.Where(p => p.Equals(file.Path, StringComparison.OrdinalIgnoreCase) || Stem(p) == Stem(file.Path)))
-                            AddToPool(game.Full(source), pool, pooled, sha);
-                        long offset = 0;
-                        foreach (var chunk in chunks)
-                        {
-                            plan.Pieces.Add(pool.TryGetValue(chunk.Key, out Piece local)
-                                ? local
-                                : new Piece { Remote = true, Offset = file.DataOffset + offset, Size = chunk.Value, Name = chunk.Key });
-                            offset += chunk.Value;
-                        }
-                    }
-                    plans.Add(plan);
+                    // The installed file at the same path, or the bundle it replaces (same name before
+                    // the content hash), usually holds most of the new one.
+                    foreach (string source in installed.Where(p => p.Equals(file.Path, StringComparison.OrdinalIgnoreCase) || Stem(p) == Stem(file.Path)))
+                        AddToPool(game.Full(source), pool, pooled, sha);
+                    plans.Add(new Plan { File = file, Pieces = UseLocal(RemotePieces(file), Chunker.Parse(file.Chunks), pool) });
                 }
             }
 
-            // Build every changed file in the staging folder; nothing in the game changes until all check out.
-            long toDownload = plans.Sum(p => p.Pieces.Where(x => x.Remote).Sum(x => (long)x.Size)), downloaded = 0;
-            long toBuild = Math.Max(1, plans.Sum(p => p.File.Size)), built = 0;
-            var errors = new ConcurrentQueue<string>();
-            Parallel.ForEach(plans, new ParallelOptions { MaxDegreeOfParallelism = 4 }, (plan, loop) =>
-            {
-                if (!errors.IsEmpty) { loop.Stop(); return; }
-                try
-                {
-                    string path = Path.Combine(staging, plan.File.Path.Replace('/', Path.DirectorySeparatorChar));
-                    Directory.CreateDirectory(Path.GetDirectoryName(path));
-                    using (var output = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20))
-                    {
-                        for (int i = 0; i < plan.Pieces.Count;)
-                        {
-                            Piece piece = plan.Pieces[i];
-                            if (!piece.Remote)
-                            {
-                                CopyLocal(piece, output);
-                                i++;
-                                continue;
-                            }
-                            // Neighbouring remote chunks are one range of the package.
-                            int last = i;
-                            long length = piece.Size;
-                            while (last + 1 < plan.Pieces.Count && plan.Pieces[last + 1].Remote && plan.Pieces[last + 1].Offset == piece.Offset + length)
-                                length += plan.Pieces[++last].Size;
-                            DownloadRange(release.DownloadUrl, piece.Offset, length, output);
-                            long now = Interlocked.Add(ref downloaded, length);
-                            progress($"Downloading changes ({now / 1048576.0:0.0} of {toDownload / 1048576.0:0.0} MB)...", 0.1 + 0.6 * now / Math.Max(1, toDownload));
-                            i = last + 1;
-                        }
-                    }
-                    if (new FileInfo(path).Length != plan.File.Size || GameInstall.Sha256(path) != plan.File.Sha256)
-                        throw new ModException("The rebuilt " + Path.GetFileName(plan.File.Path) + " didn't match the new mod. Try again, or restore the original game and install the new mod fresh.");
-                    Interlocked.Add(ref built, plan.File.Size);
-                }
-                catch (Exception ex)
-                {
-                    errors.Enqueue(ex is ModException ? ex.Message : "Couldn't update " + Path.GetFileName(plan.File.Path) + ": " + ex.Message);
-                    loop.Stop();
-                }
-            });
-            if (errors.TryDequeue(out string error))
+            long downloaded = Build(manifest, plans, staging, (text, fraction) => progress(text, 0.1 + 0.6 * fraction));
+            if (game.GameRunning())
             {
                 try { Directory.Delete(staging, true); } catch { }
-                throw new ModException(error);
+                throw new ModException("Close Blank Project first.");
             }
 
             // Put the new files in. Each change is recorded first, so Restore can always undo the result.
@@ -214,7 +200,7 @@ namespace BPModManager
                 }
                 Directory.CreateDirectory(Path.GetDirectoryName(target));
                 if (File.Exists(target)) File.Delete(target);
-                File.Move(Path.Combine(staging, path.Replace('/', Path.DirectorySeparatorChar)), target);
+                File.Move(Staged(staging, path), target);
             }
             try { Directory.Delete(staging, true); } catch { }
 
@@ -258,6 +244,106 @@ namespace BPModManager
             return (m.Success ? m.Groups[1].Value : path).ToLowerInvariant();
         }
 
+        private static string Staged(string staging, string path) => Path.Combine(staging, path.Replace('/', Path.DirectorySeparatorChar));
+
+        private static List<Piece> RemotePieces(ModFile file) =>
+            (file.Parts ?? "").Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Select(part =>
+            {
+                string[] n = part.Split(':');
+                return new Piece { Source = int.Parse(n[0]), Offset = long.Parse(n[1]), Size = long.Parse(n[2]) };
+            }).ToList();
+
+        // The same file with every chunk that is in the pool taken from there instead. A chunk always
+        // lies inside one part; what stays remote is joined up again.
+        private static List<Piece> UseLocal(List<Piece> parts, List<KeyValuePair<string, int>> chunks, Dictionary<string, Piece> pool)
+        {
+            if (chunks.Count == 0) return parts;
+            var result = new List<Piece>();
+            int part = 0;
+            long used = 0;
+            foreach (var chunk in chunks)
+            {
+                while (used == parts[part].Size) { part++; used = 0; }
+                Piece from = parts[part], last = result.LastOrDefault();
+                if (pool.TryGetValue(chunk.Key, out Piece local)) result.Add(local);
+                else if (last != null && last.Local == null && last.Source == from.Source && last.Offset + last.Size == from.Offset + used) last.Size += chunk.Value;
+                else result.Add(new Piece { Source = from.Source, Offset = from.Offset + used, Size = chunk.Value });
+                used += chunk.Value;
+            }
+            return result;
+        }
+
+        // Builds every plan's file in the staging folder and checks it; nothing in the game changes here.
+        // Returns the number of bytes downloaded.
+        private static long Build(ModManifest manifest, List<Plan> plans, string staging, Action<string, double> progress)
+        {
+            if (Directory.Exists(staging)) Directory.Delete(staging, true);
+
+            // A release already in the download cache is read from there. One that is mostly needed (a first
+            // install) is downloaded whole into it, in one go, so a later install can use it again.
+            long downloaded = 0;
+            var cached = new string[manifest.Sources.Count];
+            for (int i = 0; i < cached.Length; i++)
+            {
+                ModSourceFile source = manifest.Sources[i];
+                long needed = plans.Sum(p => p.Pieces.Where(x => x.Local == null && x.Source == i).Sum(x => x.Size));
+                if (needed == 0) continue;
+                cached[i] = ModSource.Cached(source.Name, source.Size);
+                if (cached[i] != null || needed < 100L << 20 || needed < source.Size / 2) continue;
+                cached[i] = ModSource.Download(source.Name, source.Url, source.Size,
+                    p => progress($"Downloading the mod ({p * source.Size / 1048576.0:0} of {source.Size / 1048576.0:0} MB)...", 0.8 * p), CancellationToken.None).GetAwaiter().GetResult();
+                downloaded += source.Size;
+            }
+
+            long whole = downloaded, total = Math.Max(1, plans.Sum(p => p.File.Size)), built = 0;
+            long toDownload = plans.Sum(p => p.Pieces.Where(x => x.Local == null && cached[x.Source] == null).Sum(x => x.Size)), ranges = 0;
+            double from = whole > 0 ? 0.8 : 0;
+            var errors = new ConcurrentQueue<string>();
+            Parallel.ForEach(plans, new ParallelOptions { MaxDegreeOfParallelism = 4 }, (plan, loop) =>
+            {
+                if (!errors.IsEmpty) { loop.Stop(); return; }
+                try
+                {
+                    string path = Staged(staging, plan.File.Path);
+                    Directory.CreateDirectory(Path.GetDirectoryName(path));
+                    using (var output = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20))
+                    {
+                        foreach (Piece piece in plan.Pieces)
+                        {
+                            string local = piece.Local ?? cached[piece.Source];
+                            if (local != null) CopyLocal(local, piece.Offset, piece.Size, output);
+                            else
+                            {
+                                DownloadRange(manifest.Sources[piece.Source].Url, piece.Offset, piece.Size, output);
+                                Interlocked.Add(ref ranges, piece.Size);
+                            }
+                        }
+                    }
+                    if (new FileInfo(path).Length != plan.File.Size || GameInstall.Sha256(path) != plan.File.Sha256)
+                    {
+                        // A damaged cached copy would fail every time: get it afresh on the next try.
+                        foreach (string copy in plan.Pieces.Where(x => x.Local == null).Select(x => cached[x.Source]).Where(x => x != null).Distinct())
+                            try { File.Delete(copy); } catch { }
+                        throw new ModException("The downloaded " + Path.GetFileName(plan.File.Path) + " didn't match the mod. Try again.");
+                    }
+                    long now = Interlocked.Add(ref built, plan.File.Size);
+                    long got = Interlocked.Read(ref ranges);
+                    progress(toDownload > 0 ? $"Downloading changes ({got / 1048576.0:0.0} of {toDownload / 1048576.0:0.0} MB)..." : "Checking the mod's files...", from + (1 - from) * now / total);
+                }
+                catch (Exception ex)
+                {
+                    errors.Enqueue(ex is ModException ? ex.Message : "Couldn't get " + Path.GetFileName(plan.File.Path) + ": " + ex.Message);
+                    loop.Stop();
+                }
+            });
+            if (errors.TryDequeue(out string error))
+            {
+                try { Directory.Delete(staging, true); } catch { }
+                throw new ModException(error);
+            }
+            return whole + ranges;
+        }
+
         private static void AddToPool(string path, Dictionary<string, Piece> pool, HashSet<string> pooled, SHA256 sha)
         {
             if (!pooled.Add(path) || !File.Exists(path)) return;
@@ -265,25 +351,24 @@ namespace BPModManager
             foreach (var cut in Chunker.Cut(data))
             {
                 string name = Chunker.Name(sha, data, cut.Key, cut.Value);
-                if (!pool.ContainsKey(name)) pool[name] = new Piece { Source = path, Offset = cut.Key, Size = cut.Value, Name = name };
+                if (!pool.ContainsKey(name)) pool[name] = new Piece { Local = path, Offset = cut.Key, Size = cut.Value };
             }
         }
 
-        private static void CopyLocal(Piece piece, Stream output)
+        private static void CopyLocal(string source, long offset, long length, Stream output)
         {
-            var buffer = new byte[piece.Size];
-            using (var input = new FileStream(piece.Source, FileMode.Open, FileAccess.Read, FileShare.Read))
+            var buffer = new byte[(int)Math.Min(length, 1 << 20)];
+            using (var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
-                input.Position = piece.Offset;
-                int read = 0;
-                while (read < buffer.Length)
+                input.Position = offset;
+                while (length > 0)
                 {
-                    int n = input.Read(buffer, read, buffer.Length - read);
-                    if (n <= 0) throw new EndOfStreamException("A local file changed while updating: " + piece.Source);
-                    read += n;
+                    int n = input.Read(buffer, 0, (int)Math.Min(buffer.Length, length));
+                    if (n <= 0) throw new EndOfStreamException("A local file is shorter than expected: " + source);
+                    output.Write(buffer, 0, n);
+                    length -= n;
                 }
             }
-            output.Write(buffer, 0, buffer.Length);
         }
 
         private static void DownloadRange(string url, long offset, long length, Stream output)

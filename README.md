@@ -4,8 +4,8 @@ Installs community mods over the official Blank Project client, and puts the ori
 
 ## For players
 
-1. Download **Blank Project Mod Manager.exe** from the latest release.
-2. Run it. It finds the launcher in `C:\Games\Blank Project Launcher`; if yours is elsewhere, click **Browse...** and pick the folder that has `Blank Project Launcher.exe` and the `Game` folder.
+1. Download **Blank.Project.Mod.Manager-(version).zip** from the latest release and unpack it. From 1.2 on it updates itself when it starts.
+2. Run **Blank Project Mod Manager.exe**. It finds the launcher in `C:\Games\Blank Project Launcher`; if yours is elsewhere, click **Browse...** and pick the folder that has `Blank Project Launcher.exe` and the `Game` folder.
 3. Click **Install Latest Mod**. Start the game from the launcher as usual.
 
 When a new mod version for your game version comes out, the button reads **Update Mod**: only the changed parts are downloaded.
@@ -31,8 +31,21 @@ Needs Windows 10 or 11 (it uses .NET Framework 4.8, which Windows already has).
    python -I tools/make_mod.py "<BP Mod Build>" "<Launcher>\Game" "<Launcher>\Blank Project Launcher_Data\Patching\game.version" out\<name>.bpmod --name "..." --version X.Y.Z --notes notes.md
    ```
 
-3. Publish a GitHub release here with the `.bpmod` and the `.index.json` make_mod.py writes next to it attached (the manager picks the first `.bpmod` asset of the latest release).
+   Add `--base vA.B.C` (the latest published release) to also write the small upload; `tools/make_parts.py` does it for a package that already exists. The published files it builds on must be in `out` too: the result is checked against them.
 
-Updates: files in a package are stored uncompressed, and the index lists where each one starts and its content-defined chunks (tools/cdc.py; src/ModUpdate.cs cuts the same way). When a newer release for the same game version is out, the manager's "Update Mod" keeps files that are already right, rebuilds changed ones from chunks of the installed files, and downloads only the missing byte ranges of the release's `.bpmod`.
+3. Publish a GitHub release here with the `.bpdata` and the `.parts.json` attached, and not the `.bpmod`. (A full release has the `.bpmod` and its `.index.json` instead.)
 
-Build the manager with `dotnet build src -c Release`.
+### Small releases
+
+- Files in a `.bpmod` are stored uncompressed, and its index lists where each one starts and its content-defined chunks (`tools/cdc.py`; `src/ModUpdate.cs` cuts the same way).
+- A `.bpdata` holds only the chunks no release it builds on has. Its `.parts.json` says, for every file, which release each stretch is in and where. **Every release named in its `Sources` must stay published**, or new installs break.
+- **Update Mod** keeps files that are already right, rebuilds changed ones from chunks of the installed files, and downloads only the missing ranges. A first install downloads the big release whole (kept in `%LocalAppData%\Blank Project Mod Manager\Downloads`) and the rest on top. Everything is built and checked in a staging folder before the game is touched.
+- Small releases need manager 1.2 or newer; older ones say "No published mod found". Publish a full release now and then to stop relying on old ones.
+- The `.bpmod` is still made locally, for testing and **Install From File**.
+
+### The manager itself
+
+At start the manager looks for a newer `Blank.Project.Mod.Manager-<version>.zip` on the latest release, checks it against GitHub's checksum, swaps itself and restarts. So:
+
+- Attach that zip to **every** release.
+- For a manager-only update: raise `<Version>` in `src/BPModManager.csproj`, run `dotnet build src -c Release` and `python -I tools/pack_manager.py`, then add the zip to the latest release.

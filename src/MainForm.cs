@@ -30,7 +30,7 @@ namespace BPModManager
 
         public MainForm()
         {
-            Text = "Blank Project Mod Manager";
+            Text = "Blank Project Mod Manager " + SelfUpdater.Current;
             Font = new Font("Segoe UI", 9.5f);
             AutoScaleMode = AutoScaleMode.Dpi;
             StartPosition = FormStartPosition.CenterScreen;
@@ -77,7 +77,8 @@ namespace BPModManager
             installButton.Click += async (s, e) => await InstallLatest();
             fileButton.Click += async (s, e) => await InstallFromFile();
             restoreButton.Click += async (s, e) => await RestoreOriginal();
-            Shown += async (s, e) => { SetFolder(LoadFolder()); await CheckLatest(); };
+            Shown += async (s, e) => { SetFolder(LoadFolder()); await CheckLatest(); await UpdateManager(); };
+            Task.Run(() => SelfUpdater.CleanUp(Application.ExecutablePath));
         }
 
         private static string LoadFolder()
@@ -132,7 +133,7 @@ namespace BPModManager
                     modLabel.Text = "Installed mod: none (original game)";
                 }
             }
-            latestLabel.Text = latest == null ? "Latest mod: (not loaded)" : $"Latest mod: {latest.Title} for game {latest.GameVersion ?? "?"} ({latest.Size / 1048576.0:0} MB download)";
+            latestLabel.Text = latest == null ? "Latest mod: (not loaded)" : $"Latest mod: {latest.Title} for game {latest.GameVersion ?? "?"}" + (latest.Small ? "" : $" ({latest.Size / 1048576.0:0} MB download)");
             string mismatch = valid && latest != null && !game.ModInstalled ? LatestMismatch() : null;
             latestLabel.ForeColor = mismatch == null ? SystemColors.ControlText : Color.Firebrick;
             if (mismatch != null) latestLabel.Text += Environment.NewLine + "Doesn't match your game: " + GameVersionText() + ".";
@@ -164,6 +165,28 @@ namespace BPModManager
                 Status("Couldn't check for mods: " + ex.Message, 0);
             }
             RefreshState();
+        }
+
+        // At start: a newer mod manager on the latest release replaces this one and starts in its place.
+        // If that fails (no write access to the folder, say), this one goes on working.
+        private async Task UpdateManager()
+        {
+            if (busy || !SelfUpdater.IsNewer(ModSource.Manager)) return;
+            busy = true;
+            RefreshState();
+            Status("Updating the mod manager to " + ModSource.Manager.Version + "...", 0);
+            try
+            {
+                await SelfUpdater.Apply(ModSource.Manager, Application.ExecutablePath, CancellationToken.None);
+                System.Diagnostics.Process.Start(Application.ExecutablePath);
+                Application.Exit();
+            }
+            catch (Exception ex)
+            {
+                busy = false;
+                RefreshState();
+                Status("Couldn't update the mod manager: " + ex.Message, 0);
+            }
         }
 
         // The latest release is a newer version of the installed mod, for the same game version, and
@@ -214,9 +237,15 @@ namespace BPModManager
             }
             await Run(async () =>
             {
-                string path = await ModSource.Download(latest, p => Status("Downloading " + latest.AssetName + "...", p), CancellationToken.None);
+                const string done = "The mod is installed. Start the game from the launcher as usual.\n\nWhen a game update comes out, the game will tell you; come back here and click \"Restore Original Game\" before updating.";
+                if (latest.Small)
+                {
+                    await Task.Run(() => ModUpdater.Install(game, latest, Status));
+                    return done;
+                }
+                string path = await ModSource.Download(latest.AssetName, latest.DownloadUrl, latest.Size, p => Status("Downloading " + latest.AssetName + "...", p), CancellationToken.None);
                 await Task.Run(() => ModInstaller.Install(game, path, Status));
-                return "The mod is installed. Start the game from the launcher as usual.\n\nWhen a game update comes out, the game will tell you; come back here and click \"Restore Original Game\" before updating.";
+                return done;
             });
         }
 
