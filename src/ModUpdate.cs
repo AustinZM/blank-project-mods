@@ -92,6 +92,7 @@ namespace BPModManager
                 text = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
             }
             ModManifest manifest = Json.Parse<ModManifest>(text);
+            ModCache.KeepIndex(release.IndexUrl, text);
             if (manifest.Format > NewestFormat)
                 throw new ModException("This mod needs a newer Blank Project Mod Manager. Get the latest one from github.com/" + ModSource.Repository + "/releases.");
             if (manifest.Sources == null || manifest.Sources.Count == 0)
@@ -228,14 +229,14 @@ namespace BPModManager
 
             // Official bundles the new version uses that aren't here yet (the ones already here are kept
             // once their checksum matches).
-            ModInstaller.FetchOfficial(game, manifest, state, (text, fraction) => progress(text, 0.8 + 0.2 * Math.Max(0, fraction - 0.2) / 0.8));
+            downloaded += ModInstaller.FetchOfficial(game, manifest, state, (text, fraction) => progress(text, 0.8 + 0.2 * Math.Max(0, fraction - 0.2) / 0.8));
 
             state.ModName = manifest.Name;
             state.ModVersion = manifest.ModVersion;
             state.InstalledAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
             Json.Write(game.StatePath, state);
             progress("Installed.", 1);
-            return $"{manifest.Name} {manifest.ModVersion} is installed (downloaded {downloaded / 1048576.0:0.0} MB).\n\nStart the game from the launcher as usual.";
+            return $"{manifest.Name} {manifest.ModVersion} is installed ({(downloaded == 0 ? "nothing had to be downloaded, it was all on this PC already" : $"downloaded {Math.Max(0.1, downloaded / 1048576.0):0.0} MB")}).\n\nStart the game from the launcher as usual.";
         }
 
         // "dir/name_<32 hex>.bundle" -> "dir/name"; other files keep their path.

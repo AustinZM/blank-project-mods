@@ -303,11 +303,17 @@ namespace BPModManager
             await Run(async () =>
             {
                 await StillLive(chosen);
-                if (game.ModInstalled) return await Task.Run(() => ModUpdater.Update(game, chosen, Status));
+                if (game.ModInstalled)
+                {
+                    string updated = await Task.Run(() => ModUpdater.Update(game, chosen, Status));
+                    await CleanUp(chosen);
+                    return updated;
+                }
                 const string done = "The mod is installed. Start the game from the launcher as usual.\n\nWhen a game update comes out, the game will tell you; come back here and click \"Restore Original Game\" before updating.";
                 if (chosen.Small)
                 {
                     await Task.Run(() => ModUpdater.Install(game, chosen, Status));
+                    await CleanUp(chosen);
                     return done;
                 }
                 string path = await ModSource.Download(chosen.AssetName, chosen.DownloadUrl, chosen.Size, p => Status("Downloading " + chosen.AssetName + "...", p), CancellationToken.None);
@@ -315,6 +321,13 @@ namespace BPModManager
                 return done;
             });
             if (ModSource.Live != null && chosen.GameVersion != ModSource.Live) await CheckReleases();
+        }
+
+        // Downloads saved for mods that can't be used any more.
+        private Task CleanUp(ModRelease chosen)
+        {
+            Status("Removing old downloads...", 1);
+            return Task.Run(() => ModCache.CleanUp(chosen, ModSource.Live));
         }
 
         // The game may have been updated since the list was made.

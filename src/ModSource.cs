@@ -27,13 +27,12 @@ namespace BPModManager
         // The game version the mod is made for, from the asset name make_mod.py gives it
         // ("...-game-1.0.31.bpmod" or ".bpdata"), so a mismatch is caught before the download. Null if the name
         // doesn't say; the package's own manifest is still checked at install.
-        public string GameVersion
+        public string GameVersion => GameVersionFrom(AssetName);
+
+        public static string GameVersionFrom(string fileName)
         {
-            get
-            {
-                var m = System.Text.RegularExpressions.Regex.Match(AssetName ?? "", @"-game-(\d+(?:\.\d+)+)\.(?:bpmod|bpdata)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-                return m.Success ? m.Groups[1].Value : null;
-            }
+            var m = System.Text.RegularExpressions.Regex.Match(fileName ?? "", @"-game-(\d+(?:\.\d+)+)\.(?:bpmod|bpdata|parts\.json|index\.json)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            return m.Success ? m.Groups[1].Value : null;
         }
     }
 
@@ -43,9 +42,6 @@ namespace BPModManager
     {
         public const string Repository = "AustinZM/blank-project-mods";
         internal static readonly HttpClient Http;
-
-        // How many of the newest releases can be chosen, at most.
-        public const int Choices = 3;
 
         // Where the launcher asks for the live game version when Play is clicked.
         private const string LivePatchUrl = "https://game.blankproject.dev/public/patch/recent?application=game";
@@ -80,14 +76,14 @@ namespace BPModManager
             catch { }
         }
 
-        // The newest releases with a mod for the live game in them, newest first.
+        // Every release with a mod for the live game in it, newest first.
         public static async Task<List<ModRelease>> Recent(CancellationToken ct)
         {
             using (var cts = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
                 cts.CancelAfter(TimeSpan.FromSeconds(20));
                 Task live = CheckLive(ct);
-                var response = await Http.GetAsync($"https://api.github.com/repos/{Repository}/releases?per_page=20", cts.Token);
+                var response = await Http.GetAsync($"https://api.github.com/repos/{Repository}/releases?per_page=100", cts.Token);
                 if (response.StatusCode == HttpStatusCode.NotFound) return new List<ModRelease>();
                 response.EnsureSuccessStatusCode();
                 string json = await response.Content.ReadAsStringAsync();
@@ -97,7 +93,7 @@ namespace BPModManager
         }
 
         // GitHub lists releases by the date of the commit they point at, which several share: sorted by version here.
-        // The server turns a mod for any other game version away, so only those for the live one are kept, however few.
+        // The server turns a mod for any other game version away, so only those for the live one are kept.
         // Without a live version, the newest one there is a mod for counts as it.
         public static List<ModRelease> Read(string json, string live)
         {
@@ -114,7 +110,7 @@ namespace BPModManager
                 .Where(x => x.Version != null).OrderByDescending(x => x.Version).FirstOrDefault();
             var mods = releases.Select(ReadRelease).Where(r => r != null).ToList();
             if (live == null) live = mods.Where(r => r.GameVersion != null).OrderByDescending(r => new Version(r.GameVersion)).FirstOrDefault()?.GameVersion;
-            return mods.Where(r => r.GameVersion == live).Take(Choices).ToList();
+            return mods.Where(r => r.GameVersion == live).ToList();
         }
 
         private static bool Flag(Dictionary<string, object> release, string name) => release.TryGetValue(name, out object value) && value is bool set && set;

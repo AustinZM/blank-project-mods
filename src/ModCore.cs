@@ -284,18 +284,19 @@ namespace BPModManager
         }
 
         // The unchanged official bundles, four at a time, each checked against the mod's checksum.
-        // A copy already in place from an earlier attempt is kept if it checks out.
-        internal static void FetchOfficial(GameInstall game, ModManifest manifest, InstallState state, Action<string, double> progress)
+        // A copy already in place or saved by an earlier install is used if it checks out. Returns the number of bytes
+        // downloaded.
+        internal static long FetchOfficial(GameInstall game, ModManifest manifest, InstallState state, Action<string, double> progress)
         {
             var files = manifest.OfficialFiles ?? new List<ModFile>();
-            if (files.Count == 0) return;
+            if (files.Count == 0) return 0;
             foreach (ModFile file in files)
             {
                 if (!File.Exists(game.Full(file.Path)) && !state.Added.Contains(file.Path)) state.Added.Add(file.Path);
             }
             Json.Write(game.StatePath, state);
 
-            long total = Math.Max(1, files.Sum(f => f.Size)), done = 0;
+            long total = Math.Max(1, files.Sum(f => f.Size)), done = 0, downloaded = 0;
             var errors = new System.Collections.Concurrent.ConcurrentQueue<string>();
             var options = new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = 4 };
             System.Threading.Tasks.Parallel.ForEach(files, options, (file, loop) =>
@@ -307,19 +308,18 @@ namespace BPModManager
                     if (!(File.Exists(target) && new FileInfo(target).Length == file.Size && GameInstall.Sha256(target) == file.Sha256))
                     {
                         Directory.CreateDirectory(Path.GetDirectoryName(target));
-                        // The server keeps the same subfolders as the game's ServerData/<target>/ folder.
-                        const string marker = "/StandaloneWindows64/";
-                        int at = file.Path.IndexOf(marker, StringComparison.Ordinal);
-                        string url = manifest.OfficialBaseUrl + (at >= 0 ? file.Path.Substring(at + marker.Length) : Path.GetFileName(file.Path));
-                        for (int attempt = 1; ; attempt++)
+                        string url = manifest.OfficialBaseUrl + ModCache.ServerPath(file.Path);
+                        for (int attempt = 1; !ModCache.TryGet(file, target + ".part"); attempt++)
                         {
                             ModSource.DownloadTo(url, target + ".part");
+                            System.Threading.Interlocked.Add(ref downloaded, file.Size);
                             if (GameInstall.Sha256(target + ".part") == file.Sha256) break;
                             if (attempt == 3) throw new ModException("Downloaded content didn't match: " + Path.GetFileName(file.Path));
                         }
                         if (File.Exists(target)) File.Delete(target);
                         File.Move(target + ".part", target);
                     }
+                    ModCache.Keep(file, target);
                 }
                 catch (Exception ex)
                 {
@@ -329,9 +329,11 @@ namespace BPModManager
                     return;
                 }
                 long now = System.Threading.Interlocked.Add(ref done, file.Size);
-                progress($"Getting game content from the official server ({now / 1048576} of {total / 1048576} MB)...", 0.2 + 0.78 * now / total);
+                long got = System.Threading.Interlocked.Read(ref downloaded);
+                progress($"Getting game content{(got > 0 ? " from the official server" : "")} ({now / 1048576} of {total / 1048576} MB)...", 0.2 + 0.78 * now / total);
             });
             if (errors.TryDequeue(out string error)) throw new ModException(error);
+            return downloaded;
         }
 
         // Put the backed-up files back, delete what the mod added, unpin the version. If the launcher
