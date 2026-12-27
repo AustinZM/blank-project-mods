@@ -130,8 +130,8 @@ namespace BPModManager
             }
         }
 
-        // Moves an installed mod to a newer release of it made for the same game version, downloading only
-        // what changed.
+        // Moves an installed mod to another release of it, newer or older, made for the same game version,
+        // downloading only what differs. The same release again puts right whatever isn't.
         public static string Update(GameInstall game, ModRelease release, Action<string, double> progress)
         {
             if (!game.ModInstalled) throw new ModException("No mod is installed.");
@@ -140,7 +140,7 @@ namespace BPModManager
 
             ModManifest manifest = ReadIndex(release, progress);
             if (manifest.BaseVersion != state.BaseVersion)
-                throw new ModException($"The new mod is for game version {manifest.BaseVersion}, but the installed one is for {state.BaseVersion}. Restore the original game, update it with the launcher, then install the new mod.");
+                throw new ModException($"Mod {manifest.ModVersion} is for game version {manifest.BaseVersion}, but the installed one is for {state.BaseVersion}. Restore the original game first.");
             if (GameInstall.ReadVersionFile(game.VersionFilePath).Version != GameInstall.PinnedVersion)
                 throw new ModException("The launcher has changed the game since the mod was installed. Restore the original game first.");
 
@@ -221,6 +221,7 @@ namespace BPModManager
             {
                 string full = game.Full(path);
                 if (File.Exists(full)) File.Delete(full);
+                ModInstaller.RemoveEmptyFolders(Path.GetDirectoryName(full), game.GameFolder);
                 state.Added.Remove(path);
                 Json.Write(game.StatePath, state);
             }
@@ -233,8 +234,8 @@ namespace BPModManager
             state.ModVersion = manifest.ModVersion;
             state.InstalledAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
             Json.Write(game.StatePath, state);
-            progress("Updated.", 1);
-            return $"Updated to {manifest.Name} {manifest.ModVersion}: downloaded {downloaded / 1048576.0:0.0} MB.";
+            progress("Installed.", 1);
+            return $"{manifest.Name} {manifest.ModVersion} is installed (downloaded {downloaded / 1048576.0:0.0} MB).\n\nStart the game from the launcher as usual.";
         }
 
         // "dir/name_<32 hex>.bundle" -> "dir/name"; other files keep their path.

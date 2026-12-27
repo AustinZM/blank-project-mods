@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -16,7 +18,9 @@ namespace BPModManager
         private readonly Button browseButton = new Button { Text = "Browse...", AutoSize = true };
         private readonly Label gameLabel = new Label { AutoSize = true };
         private readonly Label modLabel = new Label { AutoSize = true };
-        private readonly Label latestLabel = new Label { AutoSize = true };
+        private readonly ComboBox versionBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 240, Anchor = AnchorStyles.Left };
+        private readonly Label versionLabel = new Label { AutoSize = true };
+        private readonly GroupBox notesGroup = new GroupBox { Text = "Mod notes", Dock = DockStyle.Fill };
         private readonly TextBox notesBox = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill };
         private readonly Button installButton = new Button { Text = "Install Latest Mod", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
         private readonly Button fileButton = new Button { Text = "Install From File...", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
@@ -25,8 +29,9 @@ namespace BPModManager
         private readonly Label statusLabel = new Label { AutoSize = true, Text = " " };
 
         private GameInstall game;
-        private ModRelease latest;
+        private List<ModRelease> releases = new List<ModRelease>();   // newest first
         private bool busy;
+        private bool filling;
 
         public MainForm()
         {
@@ -34,8 +39,8 @@ namespace BPModManager
             Font = new Font("Segoe UI", 9.5f);
             AutoScaleMode = AutoScaleMode.Dpi;
             StartPosition = FormStartPosition.CenterScreen;
-            MinimumSize = new Size(620, 460);
-            Size = new Size(680, 520);
+            MinimumSize = new Size(620, 500);
+            Size = new Size(680, 600);
 
             var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(12), ColumnCount = 1 };
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -56,10 +61,14 @@ namespace BPModManager
             var info = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, Dock = DockStyle.Fill, Padding = new Padding(0, 8, 0, 4) };
             info.Controls.Add(gameLabel);
             info.Controls.Add(modLabel);
-            info.Controls.Add(latestLabel);
+            // The list grows to its font only once it is shown, after the row has taken its height.
+            var versionRow = new TableLayoutPanel { AutoSize = true, MinimumSize = new Size(0, 32), ColumnCount = 2, Margin = new Padding(0, 6, 0, 4) };
+            versionRow.Controls.Add(new Label { Text = "Mod version:", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 4, 3, 0) }, 0, 0);
+            versionRow.Controls.Add(versionBox, 1, 0);
+            info.Controls.Add(versionRow);
+            info.Controls.Add(versionLabel);
             layout.Controls.Add(info);
 
-            var notesGroup = new GroupBox { Text = "Mod notes", Dock = DockStyle.Fill };
             notesGroup.Controls.Add(notesBox);
             layout.Controls.Add(notesGroup);
 
@@ -74,10 +83,11 @@ namespace BPModManager
             Controls.Add(layout);
 
             browseButton.Click += (s, e) => Browse();
-            installButton.Click += async (s, e) => await InstallLatest();
+            versionBox.SelectedIndexChanged += (s, e) => { if (!filling) RefreshState(); };
+            installButton.Click += async (s, e) => await InstallChosen();
             fileButton.Click += async (s, e) => await InstallFromFile();
             restoreButton.Click += async (s, e) => await RestoreOriginal();
-            Shown += async (s, e) => { SetFolder(LoadFolder()); await CheckLatest(); await UpdateManager(); };
+            Shown += async (s, e) => { SetFolder(LoadFolder()); await CheckReleases(); await UpdateManager(); };
             Task.Run(() => SelfUpdater.CleanUp(Application.ExecutablePath));
         }
 
@@ -133,32 +143,107 @@ namespace BPModManager
                     modLabel.Text = "Installed mod: none (original game)";
                 }
             }
-            latestLabel.Text = latest == null ? "Latest mod: (not loaded)" : $"Latest mod: {latest.Title} for game {latest.GameVersion ?? "?"}" + (latest.Small ? "" : $" ({latest.Size / 1048576.0:0} MB download)");
-            string mismatch = valid && latest != null && !game.ModInstalled ? LatestMismatch() : null;
-            latestLabel.ForeColor = mismatch == null ? SystemColors.ControlText : Color.Firebrick;
-            if (mismatch != null) latestLabel.Text += Environment.NewLine + "Doesn't match your game: " + GameVersionText() + ".";
-            if (valid && UpdateAvailable()) latestLabel.Text += Environment.NewLine + "An update for your installed mod: only the changed parts are downloaded.";
-            notesBox.Text = latest?.Notes?.Replace("**", "").Replace("\r\n", "\n").Replace("\n", Environment.NewLine) ?? "";
+            FillVersions(valid);
+            ModRelease chosen = Chosen;
+            string problem = valid && chosen != null ? Problem(chosen) : null;
+            versionLabel.ForeColor = problem == null ? SystemColors.ControlText : Color.Firebrick;
+            versionLabel.Text = problem ?? (valid && chosen != null ? Explain(chosen) : " ");
+            notesGroup.Text = chosen == null ? "Mod notes" : "Notes for " + chosen.Title;
+            notesBox.Text = chosen?.Notes?.Replace("**", "").Replace("`", "").Replace("\r\n", "\n").Replace("\n", Environment.NewLine) ?? "";
             UpdateButtons(valid);
+        }
+
+        private ModRelease Chosen => versionBox.SelectedIndex >= 0 && versionBox.SelectedIndex < releases.Count ? releases[versionBox.SelectedIndex] : null;
+
+        // The list keeps its choice; at first that is the newest.
+        private void FillVersions(bool valid)
+        {
+            Version installed = valid ? Installed(out _) : null;
+            var names = releases.Select((r, i) =>
+            {
+                string note = string.Join(", ", new[] { i == 0 ? "latest" : null, r.ModVersion.Equals(installed) ? "installed" : null }.Where(x => x != null));
+                return r.ModVersion + (note == "" ? "" : " (" + note + ")");
+            }).ToArray();
+            int choice = Math.Max(0, versionBox.SelectedIndex);
+            filling = true;
+            versionBox.Items.Clear();
+            versionBox.Items.AddRange(names);
+            if (names.Length > 0) versionBox.SelectedIndex = Math.Min(choice, names.Length - 1);
+            filling = false;
+        }
+
+        // The installed mod's version, and its record. The version is null if there is none, or if it is another mod
+        // (from a file, with a version that is no number).
+        private Version Installed(out InstallState state)
+        {
+            state = null;
+            if (!game.ModInstalled) return null;
+            try { state = game.ReadState(); } catch { return null; }
+            return Version.TryParse(state?.ModVersion, out Version v) ? v : null;
+        }
+
+        // Why the chosen version can't go on now, or null if it can. Checked before anything is downloaded.
+        private string Problem(ModRelease chosen)
+        {
+            if (game.ModInstalled)
+            {
+                Installed(out InstallState state);
+                if (state == null) return "The record of the installed mod can't be read. Use the launcher's repair option, then try again.";
+                if (chosen.GameVersion != state.BaseVersion)
+                    return $"Made for game version {chosen.GameVersion ?? "?"}, but your installed mod is for {state.BaseVersion}." + Environment.NewLine
+                        + "Click \"Restore Original Game\"" + (Newer(chosen.GameVersion, state.BaseVersion) ? ", update the game with the launcher, then install this one." : " first.");
+                return chosen.IndexUrl == null ? "This version can only be installed on the original game. Click \"Restore Original Game\" first." : null;
+            }
+            string modFor = chosen.GameVersion, have = GameVersionText();
+            if (have == null) return "The game's version couldn't be read. Use the launcher's repair option, then try again.";
+            if (modFor == null || modFor == have) return null;
+            string problem = $"Made for game version {modFor}, but your game is {have}." + Environment.NewLine;
+            if (releases.Any(r => r.GameVersion == have)) return problem + $"Choose a mod version made for {have}" + (Newer(have, modFor) ? "." : ", or update the game with the launcher.");
+            return problem + (Newer(have, modFor) ? $"A mod for {have} hasn't been released yet. Play the original game until it is." : "Update the game with the launcher first.");
+        }
+
+        private static bool Newer(string a, string b) => Version.TryParse(a, out Version x) && Version.TryParse(b, out Version y) && x > y;
+
+        private string Explain(ModRelease chosen)
+        {
+            string about = "For game version " + (chosen.GameVersion ?? "?") + ". ";
+            Version installed = Installed(out InstallState state);
+            if (state != null && installed == null) return about + $"Replaces your installed mod ({state.ModName}).";
+            if (installed == null) return about + (chosen.Small ? "" : $"{chosen.Size / 1048576.0:0} MB download.");
+            int order = chosen.ModVersion.CompareTo(installed);
+            return about + (order > 0 ? "Newer than your installed mod: only the parts that differ are downloaded."
+                : order < 0 ? "Older than your installed mod: only the parts that differ are downloaded." + Environment.NewLine + "A battle you left unfinished may start over from its first wave."
+                : "You have this version. Reinstalling puts right any missing or changed files.");
         }
 
         private void UpdateButtons(bool valid)
         {
-            bool update = valid && UpdateAvailable();
-            installButton.Text = update ? "Update Mod" : "Install Latest Mod";
-            installButton.Enabled = !busy && valid && latest != null && (!game.ModInstalled || update);
+            ModRelease chosen = Chosen;
+            installButton.Text = InstallText(valid, chosen);
+            installButton.Enabled = !busy && valid && chosen != null && Problem(chosen) == null;
+            versionBox.Enabled = !busy && releases.Count > 0;
             fileButton.Enabled = !busy && valid && !game.ModInstalled;
             restoreButton.Enabled = !busy && valid && game.ModInstalled;
             browseButton.Enabled = !busy;
         }
 
-        private async Task CheckLatest()
+        // The game's update notice and the release notes name "Update Mod" and "Install Latest Mod": the newest keeps them.
+        private string InstallText(bool valid, ModRelease chosen)
+        {
+            bool newest = chosen == null || chosen == releases[0];
+            Version installed = valid && chosen != null ? Installed(out _) : null;
+            if (installed == null) return newest ? "Install Latest Mod" : "Install " + chosen.ModVersion;
+            int order = chosen.ModVersion.CompareTo(installed);
+            return order == 0 ? "Reinstall " + chosen.ModVersion : order < 0 ? "Go Back to " + chosen.ModVersion : newest ? "Update Mod" : "Update to " + chosen.ModVersion;
+        }
+
+        private async Task CheckReleases()
         {
             Status("Checking for mods...", 0);
             try
             {
-                latest = await ModSource.Latest(CancellationToken.None);
-                Status(latest == null ? "No published mod found." : " ", 0);
+                releases = await ModSource.Recent(CancellationToken.None);
+                Status(releases.Count == 0 ? "No published mod found." : " ", 0);
             }
             catch (Exception ex)
             {
@@ -189,61 +274,37 @@ namespace BPModManager
             }
         }
 
-        // The latest release is a newer version of the installed mod, for the same game version, and
-        // publishes the index that small updates need.
-        private bool UpdateAvailable()
-        {
-            if (latest?.IndexUrl == null || latest.ModVersion == null || !game.ModInstalled) return false;
-            try
-            {
-                InstallState state = game.ReadState();
-                return latest.GameVersion == state.BaseVersion && Version.TryParse(state.ModVersion, out Version installed) && latest.ModVersion > installed;
-            }
-            catch { return false; }
-        }
-
         private string GameVersionText()
         {
             try { return GameInstall.ReadVersionFile(game.VersionFilePath).Version; } catch { return null; }
         }
 
-        // Why the latest mod can't go on this game, or null if it can. Checked before anything is downloaded.
-        private string LatestMismatch()
+        private async Task InstallChosen()
         {
-            string modFor = latest.GameVersion;
-            if (modFor == null) return null;
-            string gameVersion = GameVersionText();
-            if (gameVersion == null) return "The game's version couldn't be read. Use the launcher's repair option, then try again.";
-            if (gameVersion == modFor) return null;
-            bool gameNewer = Version.TryParse(gameVersion, out Version g) && Version.TryParse(modFor, out Version m) && g > m;
-            return gameNewer
-                ? $"The latest mod is made for game version {modFor}, but your game is {gameVersion}.\n\nA mod for {gameVersion} hasn't been released yet. Play the original game until it is, then click \"Install Latest Mod\" again."
-                : $"The latest mod is made for game version {modFor}, but your game is {gameVersion}.\n\nUpdate the game with the launcher first, then come back and click \"Install Latest Mod\".";
-        }
-
-        private async Task InstallLatest()
-        {
-            if (latest == null) return;
-            if (game.ModInstalled)
+            ModRelease chosen = Chosen;
+            if (chosen == null) return;
+            // The game may have changed since the window was drawn (the launcher updated it, say).
+            string problem = Problem(chosen);
+            if (problem != null)
             {
-                if (UpdateAvailable()) await Run(() => Task.Run(() => ModUpdater.Update(game, latest, Status)));
+                RefreshState();
+                MessageBox.Show(this, problem, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
-            string mismatch = LatestMismatch();
-            if (mismatch != null)
+            if (game.ModInstalled)
             {
-                MessageBox.Show(this, mismatch, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                await Run(() => Task.Run(() => ModUpdater.Update(game, chosen, Status)));
                 return;
             }
             await Run(async () =>
             {
                 const string done = "The mod is installed. Start the game from the launcher as usual.\n\nWhen a game update comes out, the game will tell you; come back here and click \"Restore Original Game\" before updating.";
-                if (latest.Small)
+                if (chosen.Small)
                 {
-                    await Task.Run(() => ModUpdater.Install(game, latest, Status));
+                    await Task.Run(() => ModUpdater.Install(game, chosen, Status));
                     return done;
                 }
-                string path = await ModSource.Download(latest.AssetName, latest.DownloadUrl, latest.Size, p => Status("Downloading " + latest.AssetName + "...", p), CancellationToken.None);
+                string path = await ModSource.Download(chosen.AssetName, chosen.DownloadUrl, chosen.Size, p => Status("Downloading " + chosen.AssetName + "...", p), CancellationToken.None);
                 await Task.Run(() => ModInstaller.Install(game, path, Status));
                 return done;
             });

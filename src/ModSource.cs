@@ -20,7 +20,9 @@ namespace BPModManager
         public string IndexUrl;        // the release's index, for small updates (null on releases before 0.3.2)
         public bool Small;             // only the new parts are in it (.bpdata); the rest is in earlier releases
 
-        public Version ModVersion => System.Version.TryParse((Tag ?? "").TrimStart('v', 'V'), out Version v) ? v : null;
+        public Version ModVersion => VersionFromTag(Tag);
+
+        public static Version VersionFromTag(string tag) => System.Version.TryParse((tag ?? "").TrimStart('v', 'V'), out Version v) ? v : null;
 
         // The game version the mod is made for, from the asset name make_mod.py gives it
         // ("...-game-1.0.31.bpmod" or ".bpdata"), so a mismatch is caught before the download. Null if the name
@@ -42,7 +44,10 @@ namespace BPModManager
         public const string Repository = "AustinZM/blank-project-mods";
         internal static readonly HttpClient Http;
 
-        // The mod manager attached to the latest release, set by Latest. Null if it has none.
+        // How many of the newest releases can be chosen.
+        public const int Choices = 3;
+
+        // The mod manager attached to the newest release, set by Recent. Null if it has none.
         public static ManagerRelease Manager { get; private set; }
 
         static ModSource()
@@ -52,48 +57,68 @@ namespace BPModManager
             Http.DefaultRequestHeaders.UserAgent.ParseAdd("BlankProjectModManager/1.0");
         }
 
-        public static async Task<ModRelease> Latest(CancellationToken ct)
+        // The newest releases with a mod in them, newest first.
+        public static async Task<List<ModRelease>> Recent(CancellationToken ct)
         {
             using (var cts = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
                 cts.CancelAfter(TimeSpan.FromSeconds(20));
-                var response = await Http.GetAsync($"https://api.github.com/repos/{Repository}/releases/latest", cts.Token);
-                if (response.StatusCode == HttpStatusCode.NotFound) return null;
+                var response = await Http.GetAsync($"https://api.github.com/repos/{Repository}/releases?per_page=20", cts.Token);
+                if (response.StatusCode == HttpStatusCode.NotFound) return new List<ModRelease>();
                 response.EnsureSuccessStatusCode();
-                var release = Json.Parse<Dictionary<string, object>>(await response.Content.ReadAsStringAsync());
-                var assets = ((release.TryGetValue("assets", out object a) ? a as System.Collections.IEnumerable : null) ?? new object[0])
-                    .OfType<Dictionary<string, object>>().ToList();
-                Dictionary<string, object> Asset(string ending) =>
-                    assets.FirstOrDefault(x => (x["name"] as string ?? "").EndsWith(ending, StringComparison.OrdinalIgnoreCase));
-                Manager = assets
-                    .Select(x => new ManagerRelease
-                    {
-                        Version = ManagerRelease.VersionFromName(x["name"] as string),
-                        DownloadUrl = x["browser_download_url"] as string,
-                        Sha256 = x.TryGetValue("digest", out object d) && d is string digest && digest.StartsWith("sha256:") ? digest.Substring(7) : null,
-                    })
-                    .Where(x => x.Version != null).OrderByDescending(x => x.Version).FirstOrDefault();
-                var asset = Asset(".bpdata");
-                var index = Asset(".parts.json");
-                bool small = asset != null && index != null;
-                if (!small)
-                {
-                    asset = Asset(".bpmod");
-                    index = Asset(".index.json");
-                }
-                if (asset == null) return null;
-                return new ModRelease
-                {
-                    Tag = release["tag_name"] as string,
-                    Title = release["name"] as string,
-                    Notes = release.TryGetValue("body", out object b) ? b as string : null,
-                    AssetName = asset["name"] as string,
-                    DownloadUrl = asset["browser_download_url"] as string,
-                    Size = Convert.ToInt64(asset["size"]),
-                    IndexUrl = index?["browser_download_url"] as string,
-                    Small = small,
-                };
+                return Read(await response.Content.ReadAsStringAsync());
             }
+        }
+
+        // GitHub lists releases by the date of the commit they point at, which several share: sorted by version here.
+        public static List<ModRelease> Read(string json)
+        {
+            var releases = Json.Parse<List<Dictionary<string, object>>>(json)
+                .Where(r => !Flag(r, "draft") && !Flag(r, "prerelease") && ModRelease.VersionFromTag(r["tag_name"] as string) != null)
+                .OrderByDescending(r => ModRelease.VersionFromTag(r["tag_name"] as string)).ToList();
+            Manager = releases.Take(1).SelectMany(Assets)
+                .Select(x => new ManagerRelease
+                {
+                    Version = ManagerRelease.VersionFromName(x["name"] as string),
+                    DownloadUrl = x["browser_download_url"] as string,
+                    Sha256 = x.TryGetValue("digest", out object d) && d is string digest && digest.StartsWith("sha256:") ? digest.Substring(7) : null,
+                })
+                .Where(x => x.Version != null).OrderByDescending(x => x.Version).FirstOrDefault();
+            return releases.Select(ReadRelease).Where(r => r != null).Take(Choices).ToList();
+        }
+
+        private static bool Flag(Dictionary<string, object> release, string name) => release.TryGetValue(name, out object value) && value is bool set && set;
+
+        private static List<Dictionary<string, object>> Assets(Dictionary<string, object> release) =>
+            ((release.TryGetValue("assets", out object a) ? a as System.Collections.IEnumerable : null) ?? new object[0])
+                .OfType<Dictionary<string, object>>().ToList();
+
+        // Null if there is no mod in it.
+        private static ModRelease ReadRelease(Dictionary<string, object> release)
+        {
+            var assets = Assets(release);
+            Dictionary<string, object> Asset(string ending) =>
+                assets.FirstOrDefault(x => (x["name"] as string ?? "").EndsWith(ending, StringComparison.OrdinalIgnoreCase));
+            var asset = Asset(".bpdata");
+            var index = Asset(".parts.json");
+            bool small = asset != null && index != null;
+            if (!small)
+            {
+                asset = Asset(".bpmod");
+                index = Asset(".index.json");
+            }
+            if (asset == null) return null;
+            return new ModRelease
+            {
+                Tag = release["tag_name"] as string,
+                Title = release["name"] as string,
+                Notes = release.TryGetValue("body", out object b) ? b as string : null,
+                AssetName = asset["name"] as string,
+                DownloadUrl = asset["browser_download_url"] as string,
+                Size = Convert.ToInt64(asset["size"]),
+                IndexUrl = index?["browser_download_url"] as string,
+                Small = small,
+            };
         }
 
         // One file, synchronously (the installer runs on a worker thread).

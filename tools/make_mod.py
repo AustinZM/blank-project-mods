@@ -69,7 +69,7 @@ def main():
 
     # The debug tools are for the test build only (HeadlessBuild: BP_MOD compiles them out here).
     code = open(os.path.join(a.mod_build, "BlankProject_Data/Managed/Assembly-CSharp.dll"), "rb").read()
-    tools = [t for t in ("FeaturesMenu", "FakeSummon", "AssetDump") if t.encode() in code]
+    tools = [t for t in ("FeaturesMenu", "FakeSummon", "AssetDump", "BpRecorder", "BpTapper", "SoundWatch") if t.encode() in code]
     if tools:
         sys.exit("This build has the debug tools in it (%s): build it with HeadlessBuild.BuildMod." % ", ".join(tools))
 

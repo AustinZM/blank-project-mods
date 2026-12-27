@@ -10,6 +10,8 @@ Installs community mods over the official Blank Project client, and puts the ori
 
 When a new mod version for your game version comes out, the button reads **Update Mod**: only the changed parts are downloaded.
 
+**Mod version** lists the three newest versions. Pick any of them to install it, update to it or go back to it, whichever mod you have now, as long as it is for your game version. Picking the one you have reinstalls it, which puts right any missing or changed files.
+
 When a game update comes out, the game tells you on start-up. Open the mod manager, click **Restore Original Game**, then update with the launcher. Install the mod again once a version for the new update is out.
 
 Needs Windows 10 or 11 (it uses .NET Framework 4.8, which Windows already has).
@@ -39,11 +41,13 @@ Needs Windows 10 or 11 (it uses .NET Framework 4.8, which Windows already has).
 
 - Files in a `.bpmod` are stored uncompressed, and its index lists where each one starts and its content-defined chunks (`tools/cdc.py`; `src/ModUpdate.cs` cuts the same way).
 - A `.bpdata` holds only the chunks no release it builds on has. Its `.parts.json` says, for every file, which release each stretch is in and where. **Every release named in its `Sources` must stay published**, or new installs break.
-- **Update Mod** keeps files that are already right, rebuilds changed ones from chunks of the installed files, and downloads only the missing ranges. A first install downloads the big release whole (kept in `%LocalAppData%\Blank Project Mod Manager\Downloads`) and the rest on top. Everything is built and checked in a staging folder before the game is touched.
+- **Switching versions** (`ModUpdater.Update`, newer or older alike) keeps files that are already right, rebuilds the others from chunks of the installed files, downloads only the missing ranges, and removes what the chosen version doesn't have. `tools/test/switchtest.sh` checks every way between the versions on a test copy. A first install downloads the big release whole (kept in `%LocalAppData%\Blank Project Mod Manager\Downloads`) and the rest on top. Everything is built and checked in a staging folder before the game is touched.
 - Small releases need manager 1.2 or newer; older ones say "No published mod found". Publish a full release now and then to stop relying on old ones.
 - The `.bpmod` is still made locally, for testing and **Install From File**.
 
 ### The manager itself
+
+The list shows the three releases with the highest version numbers that have a mod in them (`ModSource.Choices`), not drafts or pre-releases. GitHub's own order isn't used: it goes by commit date, which our releases share.
 
 At start the manager looks for a newer `Blank.Project.Mod.Manager-<version>.zip` on the latest release, checks it against GitHub's checksum, swaps itself and restarts. So:
 

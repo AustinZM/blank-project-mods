@@ -387,7 +387,7 @@ namespace BPModManager
                 : "The original game files are back. The launcher will now update the game as normal.";
         }
 
-        private static void RemoveEmptyFolders(string folder, string stopAt)
+        internal static void RemoveEmptyFolders(string folder, string stopAt)
         {
             string stop = Path.GetFullPath(stopAt).TrimEnd('\\');
             while (!string.IsNullOrEmpty(folder) && Path.GetFullPath(folder).TrimEnd('\\').Length > stop.Length
