@@ -32,6 +32,7 @@ namespace BPModManager
         private List<ModRelease> releases = new List<ModRelease>();   // newest first
         private bool busy;
         private bool filling;
+        private bool looked;                                           // GitHub has answered
 
         public MainForm()
         {
@@ -147,7 +148,7 @@ namespace BPModManager
             ModRelease chosen = Chosen;
             string problem = valid && chosen != null ? Problem(chosen) : null;
             versionLabel.ForeColor = problem == null ? SystemColors.ControlText : Color.Firebrick;
-            versionLabel.Text = problem ?? (valid && chosen != null ? Explain(chosen) : " ");
+            versionLabel.Text = problem ?? (!valid ? " " : chosen != null ? Explain(chosen) : NoneText());
             notesGroup.Text = chosen == null ? "Mod notes" : "Notes for " + chosen.Title;
             notesBox.Text = chosen?.Notes?.Replace("**", "").Replace("`", "").Replace("\r\n", "\n").Replace("\n", Environment.NewLine) ?? "";
             UpdateButtons(valid);
@@ -198,7 +199,6 @@ namespace BPModManager
             if (have == null) return "The game's version couldn't be read. Use the launcher's repair option, then try again.";
             if (modFor == null || modFor == have) return null;
             string problem = $"Made for game version {modFor}, but your game is {have}." + Environment.NewLine;
-            if (releases.Any(r => r.GameVersion == have)) return problem + $"Choose a mod version made for {have}" + (Newer(have, modFor) ? "." : ", or update the game with the launcher.");
             return problem + (Newer(have, modFor) ? $"A mod for {have} hasn't been released yet. Play the original game until it is." : "Update the game with the launcher first.");
         }
 
@@ -214,6 +214,14 @@ namespace BPModManager
             return about + (order > 0 ? "Newer than your installed mod: only the parts that differ are downloaded."
                 : order < 0 ? "Older than your installed mod: only the parts that differ are downloaded." + Environment.NewLine + "A battle you left unfinished may start over from its first wave."
                 : "You have this version. Reinstalling puts right any missing or changed files.");
+        }
+
+        // No mod for the live game version: usually a game update has just come out.
+        private string NoneText()
+        {
+            if (!looked || ModSource.Live == null) return " ";
+            return $"There is no mod for the live game version ({ModSource.Live}) yet." + Environment.NewLine
+                + (game.ModInstalled ? "Click \"Restore Original Game\", update with the launcher and play the original game until there is." : "Play the original game until there is.");
         }
 
         private void UpdateButtons(bool valid)
@@ -243,7 +251,8 @@ namespace BPModManager
             try
             {
                 releases = await ModSource.Recent(CancellationToken.None);
-                Status(releases.Count == 0 ? "No published mod found." : " ", 0);
+                looked = true;
+                Status(releases.Count == 0 && ModSource.Live == null ? "No published mod found." : " ", 0);
             }
             catch (Exception ex)
             {
@@ -291,13 +300,10 @@ namespace BPModManager
                 MessageBox.Show(this, problem, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
-            if (game.ModInstalled)
-            {
-                await Run(() => Task.Run(() => ModUpdater.Update(game, chosen, Status)));
-                return;
-            }
             await Run(async () =>
             {
+                await StillLive(chosen);
+                if (game.ModInstalled) return await Task.Run(() => ModUpdater.Update(game, chosen, Status));
                 const string done = "The mod is installed. Start the game from the launcher as usual.\n\nWhen a game update comes out, the game will tell you; come back here and click \"Restore Original Game\" before updating.";
                 if (chosen.Small)
                 {
@@ -308,6 +314,16 @@ namespace BPModManager
                 await Task.Run(() => ModInstaller.Install(game, path, Status));
                 return done;
             });
+            if (ModSource.Live != null && chosen.GameVersion != ModSource.Live) await CheckReleases();
+        }
+
+        // The game may have been updated since the list was made.
+        private async Task StillLive(ModRelease chosen)
+        {
+            Status("Checking the live game version...", 0);
+            await ModSource.CheckLive(CancellationToken.None);
+            if (ModSource.Live != null && chosen.GameVersion != ModSource.Live)
+                throw new ModException($"The live game is now version {ModSource.Live}, but this mod is for {chosen.GameVersion ?? "?"}, so it couldn't connect. Nothing was changed.");
         }
 
         private async Task InstallFromFile()

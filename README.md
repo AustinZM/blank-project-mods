@@ -10,7 +10,7 @@ Installs community mods over the official Blank Project client, and puts the ori
 
 When a new mod version for your game version comes out, the button reads **Update Mod**: only the changed parts are downloaded.
 
-**Mod version** lists the three newest versions. Pick any of them to install it, update to it or go back to it, whichever mod you have now, as long as it is for your game version. Picking the one you have reinstalls it, which puts right any missing or changed files.
+**Mod version** lists up to three of the newest versions, only those made for the live game version. Right after a game update there may be fewer, or none until a new mod is out. Pick any of them to install it, update to it or go back to it, whichever mod you have now, as long as it is for your game version. Picking the one you have reinstalls it, which puts right any missing or changed files.
 
 When a game update comes out, the game tells you on start-up. Open the mod manager, click **Restore Original Game**, then update with the launcher. Install the mod again once a version for the new update is out.
 
@@ -47,7 +47,7 @@ Needs Windows 10 or 11 (it uses .NET Framework 4.8, which Windows already has).
 
 ### The manager itself
 
-The list shows the three releases with the highest version numbers that have a mod in them (`ModSource.Choices`), not drafts or pre-releases. GitHub's own order isn't used: it goes by commit date, which our releases share.
+The list shows the releases with the highest version numbers that have a mod for the live game version, three at most (`ModSource.Choices`), and no drafts or pre-releases. The live version comes from the address the launcher asks (`ModSource.CheckLive`), again before every install; if it can't be reached, the newest game version there is a mod for counts as live. The game version is read from the file name, so keep `-game-X.Y.Z` in it. GitHub's own order isn't used: it goes by commit date, which our releases share.
 
 At start the manager looks for a newer `Blank.Project.Mod.Manager-<version>.zip` on the latest release, checks it against GitHub's checksum, swaps itself and restarts. So:
 
