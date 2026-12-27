@@ -18,6 +18,7 @@ namespace BPModManager
         public string DownloadUrl;
         public long Size;
         public string IndexUrl;        // the release's index, for small updates (null on releases before 0.3.2)
+        public bool Beta;              // "(Beta)" in the title, or GitHub's pre-release mark (managers up to 1.4 leave those out)
         public bool Small;             // only the new parts are in it (.bpdata); the rest is in earlier releases
 
         public Version ModVersion => VersionFromTag(Tag);
@@ -49,7 +50,7 @@ namespace BPModManager
         // The live game version, set by CheckLive. Null until the server has answered.
         public static string Live { get; private set; }
 
-        // The mod manager attached to the newest release, set by Recent. Null if it has none.
+        // The mod manager attached to the newest release that isn't marked as a pre-release, set by Recent. Null if it has none.
         public static ManagerRelease Manager { get; private set; }
 
         static ModSource()
@@ -98,9 +99,9 @@ namespace BPModManager
         public static List<ModRelease> Read(string json, string live)
         {
             var releases = Json.Parse<List<Dictionary<string, object>>>(json)
-                .Where(r => !Flag(r, "draft") && !Flag(r, "prerelease") && ModRelease.VersionFromTag(r["tag_name"] as string) != null)
+                .Where(r => !Flag(r, "draft") && ModRelease.VersionFromTag(r["tag_name"] as string) != null)
                 .OrderByDescending(r => ModRelease.VersionFromTag(r["tag_name"] as string)).ToList();
-            Manager = releases.Take(1).SelectMany(Assets)
+            Manager = releases.OrderBy(r => Flag(r, "prerelease")).Take(1).SelectMany(Assets)
                 .Select(x => new ManagerRelease
                 {
                     Version = ManagerRelease.VersionFromName(x["name"] as string),
@@ -112,6 +113,12 @@ namespace BPModManager
             if (live == null) live = mods.Where(r => r.GameVersion != null).OrderByDescending(r => new Version(r.GameVersion)).FirstOrDefault()?.GameVersion;
             return mods.Where(r => r.GameVersion == live).ToList();
         }
+
+        // What the list shows. Without a stable version it would be empty: betas are on then, unless the player
+        // unticks them (chosen, null as long as the box hasn't been clicked).
+        public static bool ShowBetas(List<ModRelease> all, bool saved, bool? chosen) => chosen ?? (saved || all.All(r => r.Beta));
+
+        public static List<ModRelease> Listed(List<ModRelease> all, bool betas) => all.Where(r => betas || !r.Beta).ToList();
 
         private static bool Flag(Dictionary<string, object> release, string name) => release.TryGetValue(name, out object value) && value is bool set && set;
 
@@ -143,6 +150,7 @@ namespace BPModManager
                 DownloadUrl = asset["browser_download_url"] as string,
                 Size = Convert.ToInt64(asset["size"]),
                 IndexUrl = index?["browser_download_url"] as string,
+                Beta = Flag(release, "prerelease") || (release["name"] as string ?? "").IndexOf("(beta)", StringComparison.OrdinalIgnoreCase) >= 0,
                 Small = small,
             };
         }

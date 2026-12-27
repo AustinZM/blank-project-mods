@@ -14,11 +14,15 @@ namespace BPModManager
         private static readonly string SettingsPath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Blank Project Mod Manager", "launcher-folder.txt");
 
+        // There once the player has ticked "Show beta versions".
+        private static readonly string BetaPath = Path.Combine(Path.GetDirectoryName(SettingsPath), "show-betas.txt");
+
         private readonly TextBox folderBox = new TextBox { Dock = DockStyle.Fill, ReadOnly = true };
         private readonly Button browseButton = new Button { Text = "Browse...", AutoSize = true };
         private readonly Label gameLabel = new Label { AutoSize = true };
         private readonly Label modLabel = new Label { AutoSize = true };
         private readonly ComboBox versionBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 240, Anchor = AnchorStyles.Left };
+        private readonly CheckBox betaBox = new CheckBox { Text = "Show beta versions", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(12, 3, 3, 3), Enabled = false };
         private readonly Label versionLabel = new Label { AutoSize = true };
         private readonly GroupBox notesGroup = new GroupBox { Text = "Mod notes", Dock = DockStyle.Fill };
         private readonly TextBox notesBox = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill };
@@ -29,7 +33,9 @@ namespace BPModManager
         private readonly Label statusLabel = new Label { AutoSize = true, Text = " " };
 
         private GameInstall game;
-        private List<ModRelease> releases = new List<ModRelease>();   // newest first
+        private List<ModRelease> all = new List<ModRelease>();        // newest first
+        private List<ModRelease> releases = new List<ModRelease>();   // those in the list
+        private bool? betas;                                           // the player's click on the box since the start
         private bool busy;
         private bool filling;
         private bool looked;                                           // GitHub has answered
@@ -63,9 +69,10 @@ namespace BPModManager
             info.Controls.Add(gameLabel);
             info.Controls.Add(modLabel);
             // The list grows to its font only once it is shown, after the row has taken its height.
-            var versionRow = new TableLayoutPanel { AutoSize = true, MinimumSize = new Size(0, 32), ColumnCount = 2, Margin = new Padding(0, 6, 0, 4) };
+            var versionRow = new TableLayoutPanel { AutoSize = true, MinimumSize = new Size(0, 32), ColumnCount = 3, Margin = new Padding(0, 6, 0, 4) };
             versionRow.Controls.Add(new Label { Text = "Mod version:", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 4, 3, 0) }, 0, 0);
             versionRow.Controls.Add(versionBox, 1, 0);
+            versionRow.Controls.Add(betaBox, 2, 0);
             info.Controls.Add(versionRow);
             info.Controls.Add(versionLabel);
             layout.Controls.Add(info);
@@ -85,6 +92,7 @@ namespace BPModManager
 
             browseButton.Click += (s, e) => Browse();
             versionBox.SelectedIndexChanged += (s, e) => { if (!filling) RefreshState(); };
+            betaBox.Click += (s, e) => ChooseBetas();
             installButton.Click += async (s, e) => await InstallChosen();
             fileButton.Click += async (s, e) => await InstallFromFile();
             restoreButton.Click += async (s, e) => await RestoreOriginal();
@@ -117,6 +125,27 @@ namespace BPModManager
             {
                 if (dialog.ShowDialog(this) == DialogResult.OK) SetFolder(dialog.SelectedPath);
             }
+        }
+
+        // Saved only when ticked: unticked is how it starts anyway, except while there is no stable version.
+        private void ChooseBetas()
+        {
+            betas = betaBox.Checked;
+            try
+            {
+                if (betaBox.Checked) File.WriteAllText(BetaPath, "Show beta versions");
+                else File.Delete(BetaPath);
+            }
+            catch { }
+            ListReleases();
+            versionBox.SelectedIndex = -1;   // the newest of the new list
+            RefreshState();
+        }
+
+        private void ListReleases()
+        {
+            betaBox.Checked = looked && ModSource.ShowBetas(all, File.Exists(BetaPath), betas);
+            releases = ModSource.Listed(all, betaBox.Checked);
         }
 
         private void RefreshState()
@@ -162,7 +191,7 @@ namespace BPModManager
             Version installed = valid ? Installed(out _) : null;
             var names = releases.Select((r, i) =>
             {
-                string note = string.Join(", ", new[] { i == 0 ? "latest" : null, r.ModVersion.Equals(installed) ? "installed" : null }.Where(x => x != null));
+                string note = string.Join(", ", new[] { r.Beta ? "beta" : null, i == 0 ? "latest" : null, r.ModVersion.Equals(installed) ? "installed" : null }.Where(x => x != null));
                 return r.ModVersion + (note == "" ? "" : " (" + note + ")");
             }).ToArray();
             int choice = Math.Max(0, versionBox.SelectedIndex);
@@ -219,7 +248,9 @@ namespace BPModManager
         // No mod for the live game version: usually a game update has just come out.
         private string NoneText()
         {
-            if (!looked || ModSource.Live == null) return " ";
+            if (!looked) return " ";
+            if (all.Count > 0) return "There is no stable version for the live game yet. Tick \"Show beta versions\" to see the betas.";
+            if (ModSource.Live == null) return " ";
             return $"There is no mod for the live game version ({ModSource.Live}) yet." + Environment.NewLine
                 + (game.ModInstalled ? "Click \"Restore Original Game\", update with the launcher and play the original game until there is." : "Play the original game until there is.");
         }
@@ -230,6 +261,7 @@ namespace BPModManager
             installButton.Text = InstallText(valid, chosen);
             installButton.Enabled = !busy && valid && chosen != null && Problem(chosen) == null;
             versionBox.Enabled = !busy && releases.Count > 0;
+            betaBox.Enabled = !busy && looked;
             fileButton.Enabled = !busy && valid && !game.ModInstalled;
             restoreButton.Enabled = !busy && valid && game.ModInstalled;
             browseButton.Enabled = !busy;
@@ -250,9 +282,10 @@ namespace BPModManager
             Status("Checking for mods...", 0);
             try
             {
-                releases = await ModSource.Recent(CancellationToken.None);
+                all = await ModSource.Recent(CancellationToken.None);
                 looked = true;
-                Status(releases.Count == 0 && ModSource.Live == null ? "No published mod found." : " ", 0);
+                ListReleases();
+                Status(all.Count == 0 && ModSource.Live == null ? "No published mod found." : " ", 0);
             }
             catch (Exception ex)
             {
