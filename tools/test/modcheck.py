@@ -1,7 +1,7 @@
 # Every file of the installed copy against the package's manifest.
 import json,sys,os,hashlib
 from concurrent.futures import ThreadPoolExecutor
-v=sys.argv[1]; GV='1.0.32'; copy=sys.argv[2]+'/Game/'
+v=sys.argv[1]; copy=sys.argv[2]+'/Game/'; GV=sys.argv[3] if len(sys.argv)>3 else '1.0.33'
 m=json.load(open(f'C:/Claude Workspace/BP Mod Manager/out/BlankProject-MFF-Mod-{v}-game-{GV}.parts.json',encoding='utf-8-sig'))
 def ok(f):
     p=copy+f['Path']

@@ -8,7 +8,9 @@ the .index.json beside it, and writes next to them:
     <package>.bpdata      the new chunks, one after another (after an 8 byte header)
     <package>.parts.json  the index: every file, its chunks, and where each stretch of it is published
 
-Publish those two, NOT the .bpmod. Every release named in Sources must stay on GitHub.
+If the new chunks are too big for one GitHub file, the rest goes in <package>.bpdata2, .bpdata3, ...
+
+Publish all of those, NOT the .bpmod. Every release named in Sources must stay on GitHub.
 
 In the .parts.json, Sources lists {Name, Url, Size}; the empty Url is the release's own .bpdata. A
 file's Parts is "source:offset:length,..." in file order. --base is the release to build on: its own
@@ -19,7 +21,7 @@ import argparse, hashlib, json, os, sys, urllib.request
 REPOSITORY = "AustinZM/blank-project-mods"
 FORMAT = 2
 HEADER = b"BPDATA2\n"             # also keeps the file from being empty, which GitHub refuses
-MAX_ASSET = (2 << 30) - 1
+VOLUME = 1500 << 20               # GitHub refuses files of 2 GB and over
 
 
 def fetch(url, method="GET"):
@@ -77,10 +79,17 @@ def make(package, base):
         sys.exit("The base release has the version being made.")
     sources, where = load_base(base)
     own = len(sources)
-    data_path, index_path = stem + ".bpdata", stem + ".parts.json"
+    index_path = stem + ".parts.json"
+    volumes = []     # the paths of this release's own data files
 
-    with open(package, "rb") as raw, open(data_path + ".part", "wb") as out:
-        out.write(HEADER)
+    def new_volume():
+        volumes.append(stem + ".bpdata" + (str(len(volumes) + 1) if volumes else ""))
+        file = open(volumes[-1] + ".part", "wb")
+        file.write(HEADER)
+        return file
+
+    out = new_volume()
+    with open(package, "rb") as raw:
         for f in index["Files"]:
             parts, at = [], f["DataOffset"]
             for name, size in parse_chunks(f["Chunks"]):
@@ -88,7 +97,10 @@ def make(package, base):
                     raw.seek(at)
                     piece = raw.read(size)
                     assert hashlib.sha256(piece).hexdigest()[:32] == name, f["Path"]
-                    where[name, size] = (own, out.tell())
+                    if out.tell() + size > VOLUME:
+                        out.close()
+                        out = new_volume()
+                    where[name, size] = (own + len(volumes) - 1, out.tell())
                     out.write(piece)
                 source, offset = where[name, size]
                 if parts and parts[-1][0] == source and parts[-1][1] + parts[-1][2] == offset:
@@ -99,37 +111,42 @@ def make(package, base):
             assert at == f["DataOffset"] + f["Size"], f["Path"]
             f["Parts"] = parts
             del f["DataOffset"]
-        new_size = out.tell()
-    if new_size > MAX_ASSET:
-        sys.exit("The new data is over GitHub's 2 GB limit per file.")
-    sources.append(dict(Name=os.path.basename(data_path), Url="", Size=new_size))
+    out.close()
+    # The manager fills in the first one's address itself; the others need theirs, known before publishing.
+    for i, path in enumerate(volumes):
+        name = os.path.basename(path)
+        url = "https://github.com/%s/releases/download/v%s/%s" % (REPOSITORY, index["ModVersion"], name) if i else ""
+        sources.append(dict(Name=name, Url=url, Size=os.path.getsize(path + ".part")))
+    new_size = sum(s["Size"] for s in sources[own:])
+    own_names = {s["Name"] for s in sources[own:]}
 
     # Name only the releases this one really uses.
-    used = sorted({p[0] for f in index["Files"] for p in f["Parts"]} | {own})
+    used = sorted({p[0] for f in index["Files"] for p in f["Parts"]} | set(range(own, len(sources))))
     renumber = {old: new for new, old in enumerate(used)}
     sources = [sources[i] for i in used]
     for f in index["Files"]:
         for p in f["Parts"]:
             p[0] = renumber[p[0]]
 
-    check(index, sources, os.path.dirname(os.path.abspath(package)), data_path + ".part")
+    check(index, sources, os.path.dirname(os.path.abspath(package)), own_names)
     ranges = sum(len(f["Parts"]) for f in index["Files"])
     for f in index["Files"]:
         f["Parts"] = ",".join("%d:%d:%d" % tuple(p) for p in f["Parts"])
     index = dict(index, Format=FORMAT, Sources=sources)
     with open(index_path + ".part", "w", encoding="utf-8") as out:
         json.dump(index, out, separators=(",", ":"))
-    os.replace(data_path + ".part", data_path)
+    for path in volumes:
+        os.replace(path + ".part", path)
     os.replace(index_path + ".part", index_path)
     print("small upload on %s: %.1f MB instead of %.0f MB, %d ranges in %d files -> %s + %s"
           % (base, new_size / 1048576, os.path.getsize(package) / 1048576, ranges, len(index["Files"]),
-             data_path, os.path.basename(index_path)))
-    print("must stay published: " + ", ".join(s["Url"].split("/")[-2] for s in sources if s["Url"]))
+             " + ".join(volumes), os.path.basename(index_path)))
+    print("must stay published: " + ", ".join(s["Url"].split("/")[-2] for s in sources if s["Name"] not in own_names))
 
 
-def check(index, sources, folder, own_path):
+def check(index, sources, folder, own_names):
     """Rebuild every file from its parts and compare checksums, using the local copies of older releases."""
-    paths = [os.path.join(folder, s["Name"]) if s["Url"] else own_path for s in sources]
+    paths = [os.path.join(folder, s["Name"]) + (".part" if s["Name"] in own_names else "") for s in sources]
     missing = [p for p, s in zip(paths, sources) if not os.path.exists(p) or os.path.getsize(p) != s["Size"]]
     if missing:
         sys.exit("Can't check the result: put the published %s in that folder first." % ", ".join(missing))

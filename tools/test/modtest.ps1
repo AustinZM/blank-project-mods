@@ -1,4 +1,4 @@
-param([string]$Mode, [string]$Copy = 'C:\Claude Workspace\BP Mod Test\Blank Project Launcher', [string]$Version = '0.3.4', [string]$BaseUrl = 'http://127.0.0.1:8734/',
+param([string]$Mode, [string]$Copy = 'C:\Claude Workspace\BP Mod Test\Blank Project Launcher', [string]$Version = '0.3.4', [string]$GameVersion = "1.0.33", [string]$BaseUrl = 'http://127.0.0.1:8734/',
     [string]$Exe = 'C:\Claude Workspace\BP Mod Manager\src\bin\Release\net48\Blank Project Mod Manager.exe',
     [string]$Cache = 'C:\Claude Workspace\BP Mod Test\Manager Cache\Downloads')   # never the real one
 $ErrorActionPreference = 'Stop'
@@ -7,7 +7,7 @@ $asm = [Reflection.Assembly]::LoadFrom($Exe)
 [BPModManager.ModSource]::CacheFolder = $Cache
 Add-Type 'public static class Quiet { public static System.Action<string,double> Go = (t, f) => {}; }'
 $game = New-Object BPModManager.GameInstall $Copy
-$name = "BlankProject-MFF-Mod-$Version-game-1.0.32"
+$name = "BlankProject-MFF-Mod-$Version-game-$GameVersion"
 function New-Release {
     $r = New-Object BPModManager.ModRelease
     $r.Tag = "v$Version"; $r.AssetName = "$name.bpdata"; $r.DownloadUrl = "$BaseUrl$name.bpdata"
