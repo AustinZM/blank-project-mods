@@ -1,18 +1,20 @@
-# "Show beta versions": which versions are listed, when the box is on by itself, what is saved. Works on the real window,
-# off the screen and without taking the focus, on the test copy and with settings files in a folder of its own.
+# "Show beta versions": which versions are listed, how they are named, which one is offered first, what is saved. Works on
+# the real window, off the screen and without taking the focus, on a stand-in launcher folder and settings of its own.
 #     powershell -File tools/test/betatest.ps1 <scratch folder>
-param([string]$Work, [string]$Exe = 'C:\Claude Workspace\BP Mod Manager\src\bin\Release\net48\Blank Project Mod Manager.exe',
-    [string]$Copy = 'C:\Claude Workspace\BP Mod Test\Blank Project Launcher')
+param([string]$Work, [string]$Exe = 'C:\Claude Workspace\BP Mod Manager\src\bin\Release\net48\Blank Project Mod Manager.exe')
 $ErrorActionPreference = 'Stop'
-New-Item -ItemType Directory -Force $Work | Out-Null; Remove-Item "$Work\show-betas.txt" -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force $Work | Out-Null; Remove-Item "$Work\hide-betas.txt" -ErrorAction SilentlyContinue
 $asm = [Reflection.Assembly]::LoadFrom($Exe); Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Copy-Item $Exe "$Work\manager.dll" -Force   # Add-Type can't take a path with spaces or an .exe
 [AppDomain]::CurrentDomain.add_AssemblyResolve({ param($s, $e) if ($e.Name -like 'Blank Project Mod Manager,*') { return $asm } })
 Add-Type -ReferencedAssemblies "$Work\manager.dll", System.Windows.Forms, System.Drawing 'public class QuietForm : BPModManager.MainForm { protected override bool ShowWithoutActivation { get { return true; } } protected override System.Windows.Forms.CreateParams CreateParams { get { var p = base.CreateParams; p.ExStyle |= 0x08000000; return p; } } }'
 $any = [Reflection.BindingFlags]'Instance,Static,NonPublic,Public'; $form = [BPModManager.MainForm]; $src = [BPModManager.ModSource]
-$form.GetField('SettingsPath', $any).SetValue($null, "$Work\launcher-folder.txt"); $form.GetField('BetaPath', $any).SetValue($null, "$Work\show-betas.txt")
+$form.GetField('SettingsPath', $any).SetValue($null, "$Work\launcher-folder.txt"); $form.GetField('BetaPath', $any).SetValue($null, "$Work\hide-betas.txt")
+$Copy = "$Work\Launcher"; New-Item -ItemType Directory -Force "$Copy\Game", "$Copy\Mod Backup", "$Copy\Blank Project Launcher_Data\Patching" | Out-Null
+Remove-Item "$Copy\Mod Backup\install-state.json" -ErrorAction SilentlyContinue
+[IO.File]::WriteAllText("$Copy\Game\BlankProject.exe", ''); [IO.File]::WriteAllText("$Copy\Blank Project Launcher_Data\Patching\game.version", '{"Version":"1.0.32","Files":[]}')
 [IO.File]::WriteAllText("$Work\launcher-folder.txt", $Copy)
-if ($form.GetField('BetaPath', $any).GetValue($null) -ne "$Work\show-betas.txt") { throw 'still the real settings' }
+if ($form.GetField('BetaPath', $any).GetValue($null) -ne "$Work\hide-betas.txt") { throw 'still the real settings' }
 $script:bad = 0
 function Is($what, $got, $want) { if ("$got" -ceq "$want") { "ok   $what : $got" } else { $script:bad++; "BAD  $what : '$got', not '$want'" } }
 # "0.4.0 b" beta by title, "p" GitHub pre-release, "s" stable; "@1.0.31" another game version; "m1.6.0" its manager
@@ -30,11 +32,6 @@ $onlyBeta = Read '0.3.11.1 b', '0.3.11 b'; $mixed = Read '0.5.0 p m1.7.0', '0.4.
 Is 'manager not taken from a pre-release' $src::Manager.Version ''
 $null = Read '0.5.0 p m1.7.0', '0.4.0 s m1.6.0'; Is 'manager from the newest normal release' $src::Manager.Version '1.6.0'
 $null = Read '0.5.0 p m1.7.0'; Is 'manager when all are pre-releases' $src::Manager.Version '1.7.0'
-Is 'only betas: on' $src::ShowBetas($onlyBeta, $false, $null) 'True'
-Is 'a stable one: off' $src::ShowBetas($mixed, $false, $null) 'False'
-Is 'a stable one, ticked before: on' $src::ShowBetas($mixed, $true, $null) 'True'
-Is 'stable only for another game version: on' $src::ShowBetas($otherGame, $false, $null) 'True'
-Is 'only betas, unticked now: off' $src::ShowBetas($onlyBeta, $false, $false) 'False'
 Is 'listed, off' (Names $src::Listed($mixed, $false)) '0.4.0'
 Is 'listed, on' (Names $src::Listed($mixed, $true)) '0.5.0 0.4.1 0.4.0 0.3.11'
 '# the window'
@@ -46,14 +43,21 @@ function Shot($n) { Pump 100; $b = New-Object Drawing.Bitmap $w.Width, $w.Height
 function Click { [Windows.Forms.CheckBox].GetMethod('OnClick', $any).Invoke((F 'betaBox'), @([EventArgs]::Empty)) | Out-Null; Pump 50 }
 function Feed($list) { $form.GetField('all', $any).SetValue($w, $list); $form.GetField('betas', $any).SetValue($w, $null); Call 'ListReleases'; Call 'RefreshState' }
 function State { "$((F 'betaBox').Checked) | $((F 'versionBox').Items -join '; ') | $((F 'versionBox').Text) | $((F 'installButton').Text) $((F 'installButton').Enabled)" }
+function Fresh($list) { $form.GetField('filling', $any).SetValue($w, $true); (F 'versionBox').SelectedIndex = -1; Feed $list }   # as at a start: nothing chosen yet
+function Have($version) { $f = "$Copy\Mod Backup\install-state.json"; if ($version) { [IO.File]::WriteAllText($f, '{"ModName":"Mod","ModVersion":"' + $version + '","BaseVersion":"1.0.32","InstalledAt":"today"}') } else { Remove-Item $f } }
+Is 'on before GitHub answers' (F 'betaBox').Checked 'True'
 $w.Show(); $t = Get-Date; while (-not (F 'looked') -and ((Get-Date) - $t).TotalSeconds -lt 20) { Pump 100 }; Pump 500
-"live list: $(State)"; Is 'live: on by itself' (F 'betaBox').Checked 'True'; Is 'nothing saved' (Test-Path "$Work\show-betas.txt") 'False'; Shot '1_live'
-Click; Is 'unticked, only betas' (State) 'False |  |  | Install Latest Mod False'; (F 'versionLabel').Text; Shot '2_unticked'
-Click; Is 'ticked again, saved' (Test-Path "$Work\show-betas.txt") 'True'; Is 'back to the newest' (F 'versionBox').SelectedIndex '0'
-Click; Is 'unticked, not saved' (Test-Path "$Work\show-betas.txt") 'False'
-Feed $onlyBeta; Is 'next start, only betas' (State) 'True | 0.3.11.1 (beta, latest); 0.3.11 (beta) | 0.3.11.1 (beta, latest) | Install Latest Mod True'
-Feed $mixed; Is 'first stable is out' (State) 'False | 0.4.0 (latest) | 0.4.0 (latest) | Install Latest Mod True'; Shot '3_stable'
-Click; Is 'with betas' (State) 'True | 0.5.0 (beta, latest); 0.4.1 (beta); 0.4.0; 0.3.11 (beta) | 0.5.0 (beta, latest) | Install Latest Mod True'; Shot '4_mixed'
-Feed $mixed; Is 'next start keeps the tick' (F 'betaBox').Checked 'True'
-Feed (New-Object 'Collections.Generic.List[BPModManager.ModRelease]'); (F 'versionLabel').Text; Shot '5_none'
+"live list: $(State)"; Is 'live: on' (F 'betaBox').Checked 'True'; Is 'nothing saved' (Test-Path "$Work\hide-betas.txt") 'False'; Shot '1_live'
+$names = '0.5.0 (beta, latest); 0.4.1 (beta); 0.4.0 (stable, latest); 0.3.11 (beta)'
+Fresh $mixed; Is 'no mod: stable offered' (State) "True | $names | 0.4.0 (stable, latest) | Install Latest Mod True"
+(F 'versionBox').SelectedIndex = 0; Is 'the beta is a choice' (State) "True | $names | 0.5.0 (beta, latest) | Install 0.5.0 True"
+Click; Is 'unticked' (State) 'False | 0.4.0 (stable, latest) | 0.4.0 (stable, latest) | Install Latest Mod True'; Is 'saved' (Test-Path "$Work\hide-betas.txt") 'True'
+Fresh $mixed; Is 'next start stays off' (F 'betaBox').Checked 'False'
+Fresh $onlyBeta; Is 'off, only betas' (State) 'False |  |  | Install Latest Mod False'; (F 'versionLabel').Text; Shot '2_unticked'
+Click; Is 'ticked again' (State) 'True | 0.3.11.1 (beta, latest); 0.3.11 (beta) | 0.3.11.1 (beta, latest) | Install Latest Mod True'; Is 'no longer saved' (Test-Path "$Work\hide-betas.txt") 'False'
+Have '0.4.0'; Fresh $mixed; Is 'has the stable' (State) "True | $($names.Replace('stable, latest', 'stable, latest, installed')) | 0.4.0 (stable, latest, installed) | Reinstall 0.4.0 True"; Shot '3_stable'
+Have '0.4.1'; Fresh $mixed; Is 'has a beta' (State) "True | $($names.Replace('0.4.1 (beta)', '0.4.1 (beta, installed)')) | 0.5.0 (beta, latest) | Update Mod True"; Shot '4_beta'
+$two = Read '0.5.0 b', '0.4.1 s', '0.4.0 s'; Have '0.4.0'; Fresh $two
+Is 'has an older stable' (State) 'True | 0.5.0 (beta, latest); 0.4.1 (stable, latest); 0.4.0 (stable, installed) | 0.4.1 (stable, latest) | Update Mod True'
+Have $null; Fresh (New-Object 'Collections.Generic.List[BPModManager.ModRelease]'); (F 'versionLabel').Text; Shot '5_none'
 $w.Close(); "$script:bad bad"

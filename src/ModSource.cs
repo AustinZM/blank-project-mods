@@ -114,11 +114,14 @@ namespace BPModManager
             return mods.Where(r => r.GameVersion == live).ToList();
         }
 
-        // What the list shows. Without a stable version it would be empty: betas are on then, unless the player
-        // unticks them (chosen, null as long as the box hasn't been clicked).
-        public static bool ShowBetas(List<ModRelease> all, bool saved, bool? chosen) => chosen ?? (saved || all.All(r => r.Beta));
-
         public static List<ModRelease> Listed(List<ModRelease> all, bool betas) => all.Where(r => betas || !r.Beta).ToList();
+
+        // Stable versions and betas each have a latest one.
+        public static bool IsLatest(List<ModRelease> listed, ModRelease release) => listed.First(r => r.Beta == release.Beta) == release;
+
+        // The one to offer first: a beta only to players who have a beta, or while there is no stable version.
+        public static ModRelease Suggested(List<ModRelease> listed, Version installed) =>
+            (listed.Any(r => r.Beta && r.ModVersion.Equals(installed)) ? null : listed.FirstOrDefault(r => !r.Beta)) ?? listed.FirstOrDefault();
 
         private static bool Flag(Dictionary<string, object> release, string name) => release.TryGetValue(name, out object value) && value is bool set && set;
 

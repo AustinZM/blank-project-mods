@@ -2,7 +2,7 @@
 
 Installs community mods over the official Blank Project client, and puts the original game back with one click.
 
-**Every mod version so far is a beta.** Stable versions will come later.
+**Stable** versions are for everyone. **Beta** versions have newer features with little testing.
 
 ## For players
 
@@ -14,7 +14,7 @@ When a new mod version for your game version comes out, the button reads **Updat
 
 **Mod version** lists every version made for the live game version. Right after a game update there are none until a new mod is out. Pick any of them to install it, update to it or go back to it, whichever mod you have now, as long as it is for your game version. Picking the one you have reinstalls it, which puts right any missing or changed files.
 
-**Show beta versions** adds the betas to that list. It is off by default, but while there is no stable version for the live game it is on by itself, so the list isn't empty.
+**Show beta versions** has the betas in that list too. It is on by default; untick it to see stable versions only. The newest stable version is still the one offered first, unless you have a beta installed.
 
 When a game update comes out, the game tells you on start-up. Open the mod manager, click **Restore Original Game**, then update with the launcher. Install the mod again once a version for the new update is out.
 

@@ -14,14 +14,14 @@ namespace BPModManager
         private static readonly string SettingsPath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Blank Project Mod Manager", "launcher-folder.txt");
 
-        // There once the player has ticked "Show beta versions".
-        private static readonly string BetaPath = Path.Combine(Path.GetDirectoryName(SettingsPath), "show-betas.txt");
+        // There once the player has unticked "Show beta versions".
+        private static readonly string BetaPath = Path.Combine(Path.GetDirectoryName(SettingsPath), "hide-betas.txt");
 
         private readonly TextBox folderBox = new TextBox { Dock = DockStyle.Fill, ReadOnly = true };
         private readonly Button browseButton = new Button { Text = "Browse...", AutoSize = true };
         private readonly Label gameLabel = new Label { AutoSize = true };
         private readonly Label modLabel = new Label { AutoSize = true };
-        private readonly ComboBox versionBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 240, Anchor = AnchorStyles.Left };
+        private readonly ComboBox versionBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 260, Anchor = AnchorStyles.Left };
         private readonly CheckBox betaBox = new CheckBox { Text = "Show beta versions", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(12, 3, 3, 3), Enabled = false };
         private readonly Label versionLabel = new Label { AutoSize = true };
         private readonly GroupBox notesGroup = new GroupBox { Text = "Mod notes", Dock = DockStyle.Fill };
@@ -89,6 +89,7 @@ namespace BPModManager
             progressRow.Controls.Add(statusLabel);
             layout.Controls.Add(progressRow);
             Controls.Add(layout);
+            ListReleases();
 
             browseButton.Click += (s, e) => Browse();
             versionBox.SelectedIndexChanged += (s, e) => { if (!filling) RefreshState(); };
@@ -127,24 +128,24 @@ namespace BPModManager
             }
         }
 
-        // Saved only when ticked: unticked is how it starts anyway, except while there is no stable version.
+        // Saved only when unticked: ticked is how it starts anyway.
         private void ChooseBetas()
         {
             betas = betaBox.Checked;
             try
             {
-                if (betaBox.Checked) File.WriteAllText(BetaPath, "Show beta versions");
-                else File.Delete(BetaPath);
+                if (betaBox.Checked) File.Delete(BetaPath);
+                else File.WriteAllText(BetaPath, "Don't show beta versions");
             }
             catch { }
             ListReleases();
-            versionBox.SelectedIndex = -1;   // the newest of the new list
+            versionBox.SelectedIndex = -1;   // the suggested one of the new list
             RefreshState();
         }
 
         private void ListReleases()
         {
-            betaBox.Checked = looked && ModSource.ShowBetas(all, File.Exists(BetaPath), betas);
+            betaBox.Checked = betas ?? !File.Exists(BetaPath);
             releases = ModSource.Listed(all, betaBox.Checked);
         }
 
@@ -185,16 +186,16 @@ namespace BPModManager
 
         private ModRelease Chosen => versionBox.SelectedIndex >= 0 && versionBox.SelectedIndex < releases.Count ? releases[versionBox.SelectedIndex] : null;
 
-        // The list keeps its choice; at first that is the newest.
+        // The list keeps its choice; at first that is the suggested version.
         private void FillVersions(bool valid)
         {
             Version installed = valid ? Installed(out _) : null;
-            var names = releases.Select((r, i) =>
+            var names = releases.Select(r =>
             {
-                string note = string.Join(", ", new[] { r.Beta ? "beta" : null, i == 0 ? "latest" : null, r.ModVersion.Equals(installed) ? "installed" : null }.Where(x => x != null));
-                return r.ModVersion + (note == "" ? "" : " (" + note + ")");
+                string note = string.Join(", ", new[] { r.Beta ? "beta" : "stable", ModSource.IsLatest(releases, r) ? "latest" : null, r.ModVersion.Equals(installed) ? "installed" : null }.Where(x => x != null));
+                return r.ModVersion + " (" + note + ")";
             }).ToArray();
-            int choice = Math.Max(0, versionBox.SelectedIndex);
+            int choice = versionBox.SelectedIndex >= 0 ? versionBox.SelectedIndex : releases.IndexOf(ModSource.Suggested(releases, installed));
             filling = true;
             versionBox.Items.Clear();
             versionBox.Items.AddRange(names);
@@ -267,14 +268,14 @@ namespace BPModManager
             browseButton.Enabled = !busy;
         }
 
-        // The game's update notice and the release notes name "Update Mod" and "Install Latest Mod": the newest keeps them.
+        // The game's update notice and the release notes name "Update Mod" and "Install Latest Mod": the suggested version keeps them.
         private string InstallText(bool valid, ModRelease chosen)
         {
-            bool newest = chosen == null || chosen == releases[0];
             Version installed = valid && chosen != null ? Installed(out _) : null;
-            if (installed == null) return newest ? "Install Latest Mod" : "Install " + chosen.ModVersion;
+            bool suggested = chosen == null || chosen == ModSource.Suggested(releases, installed);
+            if (installed == null) return suggested ? "Install Latest Mod" : "Install " + chosen.ModVersion;
             int order = chosen.ModVersion.CompareTo(installed);
-            return order == 0 ? "Reinstall " + chosen.ModVersion : order < 0 ? "Go Back to " + chosen.ModVersion : newest ? "Update Mod" : "Update to " + chosen.ModVersion;
+            return order == 0 ? "Reinstall " + chosen.ModVersion : order < 0 ? "Go Back to " + chosen.ModVersion : suggested ? "Update Mod" : "Update to " + chosen.ModVersion;
         }
 
         private async Task CheckReleases()
