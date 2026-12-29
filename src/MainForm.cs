@@ -192,8 +192,8 @@ namespace BPModManager
             Version installed = valid ? Installed(out _) : null;
             var names = releases.Select(r =>
             {
-                string note = string.Join(", ", new[] { r.Beta ? "beta" : "stable", ModSource.IsLatest(releases, r) ? "latest" : null, r.ModVersion.Equals(installed) ? "installed" : null }.Where(x => x != null));
-                return r.ModVersion + " (" + note + ")";
+                string note = string.Join(", ", new[] { ModSource.IsLatest(releases, r) ? "latest" : null, r.ModVersion.Equals(installed) ? "installed" : null }.Where(x => x != null));
+                return r.ModVersion + (r.Beta ? " Beta" : " Stable") + (note == "" ? "" : " (" + note + ")");
             }).ToArray();
             int choice = versionBox.SelectedIndex >= 0 ? versionBox.SelectedIndex : releases.IndexOf(ModSource.Suggested(releases, installed));
             filling = true;

@@ -48,16 +48,20 @@ function Have($version) { $f = "$Copy\Mod Backup\install-state.json"; if ($versi
 Is 'on before GitHub answers' (F 'betaBox').Checked 'True'
 $w.Show(); $t = Get-Date; while (-not (F 'looked') -and ((Get-Date) - $t).TotalSeconds -lt 20) { Pump 100 }; Pump 500
 "live list: $(State)"; Is 'live: on' (F 'betaBox').Checked 'True'; Is 'nothing saved' (Test-Path "$Work\hide-betas.txt") 'False'; Shot '1_live'
-$names = '0.5.0 (beta, latest); 0.4.1 (beta); 0.4.0 (stable, latest); 0.3.11 (beta)'
-Fresh $mixed; Is 'no mod: stable offered' (State) "True | $names | 0.4.0 (stable, latest) | Install Latest Mod True"
-(F 'versionBox').SelectedIndex = 0; Is 'the beta is a choice' (State) "True | $names | 0.5.0 (beta, latest) | Install 0.5.0 True"
-Click; Is 'unticked' (State) 'False | 0.4.0 (stable, latest) | 0.4.0 (stable, latest) | Install Latest Mod True'; Is 'saved' (Test-Path "$Work\hide-betas.txt") 'True'
+$names = '0.5.0 Beta (latest); 0.4.1 Beta; 0.4.0 Stable (latest); 0.3.11 Beta'
+Fresh $mixed; Is 'no mod: stable offered' (State) "True | $names | 0.4.0 Stable (latest) | Install Latest Mod True"
+(F 'versionBox').SelectedIndex = 0; Is 'the beta is a choice' (State) "True | $names | 0.5.0 Beta (latest) | Install 0.5.0 True"
+Click; Is 'unticked' (State) 'False | 0.4.0 Stable (latest) | 0.4.0 Stable (latest) | Install Latest Mod True'; Is 'saved' (Test-Path "$Work\hide-betas.txt") 'True'
 Fresh $mixed; Is 'next start stays off' (F 'betaBox').Checked 'False'
 Fresh $onlyBeta; Is 'off, only betas' (State) 'False |  |  | Install Latest Mod False'; (F 'versionLabel').Text; Shot '2_unticked'
-Click; Is 'ticked again' (State) 'True | 0.3.11.1 (beta, latest); 0.3.11 (beta) | 0.3.11.1 (beta, latest) | Install Latest Mod True'; Is 'no longer saved' (Test-Path "$Work\hide-betas.txt") 'False'
-Have '0.4.0'; Fresh $mixed; Is 'has the stable' (State) "True | $($names.Replace('stable, latest', 'stable, latest, installed')) | 0.4.0 (stable, latest, installed) | Reinstall 0.4.0 True"; Shot '3_stable'
-Have '0.4.1'; Fresh $mixed; Is 'has a beta' (State) "True | $($names.Replace('0.4.1 (beta)', '0.4.1 (beta, installed)')) | 0.5.0 (beta, latest) | Update Mod True"; Shot '4_beta'
+Click; Is 'ticked again' (State) 'True | 0.3.11.1 Beta (latest); 0.3.11 Beta | 0.3.11.1 Beta (latest) | Install Latest Mod True'; Is 'no longer saved' (Test-Path "$Work\hide-betas.txt") 'False'
+Have '0.4.0'; Fresh $mixed; Is 'has the stable' (State) "True | $($names.Replace('Stable (latest)', 'Stable (latest, installed)')) | 0.4.0 Stable (latest, installed) | Reinstall 0.4.0 True"; Shot '3_stable'
+Have '0.4.1'; Fresh $mixed; Is 'has a beta' (State) "True | $($names.Replace('0.4.1 Beta', '0.4.1 Beta (installed)')) | 0.5.0 Beta (latest) | Update Mod True"; Shot '4_beta'
 $two = Read '0.5.0 b', '0.4.1 s', '0.4.0 s'; Have '0.4.0'; Fresh $two
-Is 'has an older stable' (State) 'True | 0.5.0 (beta, latest); 0.4.1 (stable, latest); 0.4.0 (stable, installed) | 0.4.1 (stable, latest) | Update Mod True'
+Is 'has an older stable' (State) 'True | 0.5.0 Beta (latest); 0.4.1 Stable (latest); 0.4.0 Stable (installed) | 0.4.1 Stable (latest) | Update Mod True'
+$new = Read '4.10 p', '4.9 b', '3.14 s', '3.13 s', '0.4.0 p', '0.3.12.1 s'; Have '3.13'; Fresh $new
+Is 'two numbers, on stable' (State) 'True | 4.10 Beta (latest); 4.9 Beta; 3.14 Stable (latest); 3.13 Stable (installed); 0.4.0 Beta; 0.3.12.1 Stable | 3.14 Stable (latest) | Update Mod True'
+Have '0.4.0'; Fresh $new; Is 'old beta goes to the new beta' "$((F 'versionBox').Text) | $((F 'installButton').Text)" '4.10 Beta (latest) | Update Mod'
+Have '0.3.12.1'; Fresh $new; Is 'old stable goes to the new stable' "$((F 'versionBox').Text) | $((F 'installButton').Text)" '3.14 Stable (latest) | Update Mod'
 Have $null; Fresh (New-Object 'Collections.Generic.List[BPModManager.ModRelease]'); (F 'versionLabel').Text; Shot '5_none'
 $w.Close(); "$script:bad bad"

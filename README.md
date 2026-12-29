@@ -40,8 +40,8 @@ Needs Windows 10 or 11 (it uses .NET Framework 4.8, which Windows already has).
    Add `--base vA.B.C` (the latest published release) to also write the small upload; `tools/make_parts.py` does it for a package that already exists. The published files it builds on must be in `out` too: the result is checked against them.
 
 3. Publish a GitHub release here with the `.bpdata` and the `.parts.json` attached, and not the `.bpmod`. (A full release has the `.bpmod` and its `.index.json` instead.)
-   - Put "(Beta)" at the end of the title. GitHub's pre-release mark counts as beta too, but managers before 1.5 leave those out of their list.
-   - A small fix has a fourth number (0.3.11.1) and is published with `--latest=false`, so the game's "Update Available" window stays closed. The manager offers it all the same. The next full version has to be marked as the latest.
+   - Versions have two numbers: the feature set, then one more with every release (3.13, 4.1). A beta has "Beta" at the end of its title and GitHub's pre-release mark.
+   - A small stable fix is published with `--latest=false`, so the game's "Update Available" window stays closed. The manager offers it all the same. Anything players should be told about has to be marked as the latest. Betas never are.
 
 ### Small releases
 

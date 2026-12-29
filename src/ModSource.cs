@@ -18,7 +18,7 @@ namespace BPModManager
         public string DownloadUrl;
         public long Size;
         public string IndexUrl;        // the release's index, for small updates (null on releases before 0.3.2)
-        public bool Beta;              // "(Beta)" in the title, or GitHub's pre-release mark (managers up to 1.4 leave those out)
+        public bool Beta;              // "Beta" in the title, or GitHub's pre-release mark (managers up to 1.4 leave those out)
         public bool Small;             // only the new parts are in it (.bpdata); the rest is in earlier releases
 
         public Version ModVersion => VersionFromTag(Tag);
@@ -153,7 +153,7 @@ namespace BPModManager
                 DownloadUrl = asset["browser_download_url"] as string,
                 Size = Convert.ToInt64(asset["size"]),
                 IndexUrl = index?["browser_download_url"] as string,
-                Beta = Flag(release, "prerelease") || (release["name"] as string ?? "").IndexOf("(beta)", StringComparison.OrdinalIgnoreCase) >= 0,
+                Beta = Flag(release, "prerelease") || (release["name"] as string ?? "").IndexOf("beta", StringComparison.OrdinalIgnoreCase) >= 0,
                 Small = small,
             };
         }
